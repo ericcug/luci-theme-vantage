@@ -791,6 +791,14 @@ return view.extend({
 
 		/* throughput history (only for ticks that produced a rate) */
 		if (upRate && !upFast) this.pushNet('uplink', at, upRate);
+		if (m.uplinks && m.uplinks.length) {
+			m.uplinks.forEach(function(u) {
+				if (u.iface === 'uplink') return;
+				var isPrimary = m.uplink && (u.iface === m.uplink.iface);
+				var r = (isPrimary && upFast) ? upRate : (st.devRates[u.statsDev] || st.devRates[u.baseDev] || st.devRates[u.l3dev] || st.devRates[u.dev] || null);
+				if (r) self.pushNet(u.iface, at, r);
+			});
+		}
 		m.radios.forEach(function(r) { if (st.radioRates[r.id]) self.pushNet(r.id, at, st.radioRates[r.id]); });
 
 		/* station counters, per-station history */
@@ -901,7 +909,12 @@ return view.extend({
 			if (dev && s) counters[dev] = { rx: s.rx_bytes, tx: s.tx_bytes };
 			var dr = model.rates(st.fastPrev, counters, now);
 			st.fastPrev = dr.next;
-			if (dev && dr.rates[dev]) { st.uplinkRate = dr.rates[dev]; self.pushNet('uplink', at, st.uplinkRate); changed = true; }
+			if (dev && dr.rates[dev]) {
+				st.uplinkRate = dr.rates[dev];
+				self.pushNet('uplink', at, st.uplinkRate);
+				if (up && up.iface && up.iface !== 'uplink') self.pushNet(up.iface, at, st.uplinkRate);
+				changed = true;
+			}
 			/* both answered: the full poll leaves CPU and the uplink to this lane */
 			if (stat && (!dev || s)) st.fastAt = now;
 			if (changed) self.paintFast();
@@ -1696,11 +1709,12 @@ return view.extend({
 	},
 
 	/* the nodes the path shows: rebuilt only when this changes (a radio,
-	   SSID or network comes or goes); a poll updates text in place */
+	   SSID, network or uplink comes or goes); a poll updates text in place */
 	heroKey: function() {
 		var m = this.m;
-		if (m.wired) return 'w\n' + m.networks.filter(function(n) { return n.up; }).slice(0, 8).map(function(n) { return n.name; }).join('\n');
-		return 'r\n' + m.radios.map(function(r) {
+		var upKey = 'u:' + ((m && m.uplinks) ? m.uplinks.map(function(u) { return u.iface; }).join(',') : ((m && m.uplink) ? m.uplink.iface : ''));
+		if (m.wired) return 'w\n' + upKey + '\n' + m.networks.filter(function(n) { return n.up; }).slice(0, 8).map(function(n) { return n.name; }).join('\n');
+		return 'r\n' + upKey + '\n' + m.radios.map(function(r) {
 			return r.id + '=' + m.ssids.filter(function(s) { return s.radio === r.id; }).map(function(s) { return s.id; }).join(',');
 		}).join('\n') + '\nwired=' + this.wiredPorts().join(',');
 	},
@@ -1752,18 +1766,54 @@ return view.extend({
 	buildHeroNodes: function(key) {
 		var self = this, m = this.m, path = this.el.path;
 		function span(cls) { return E('span', { 'class': cls }); }
-		var h = { key: key, radios: [] };
+		var h = { key: key, radios: [], uplinks: [] };
 
 		/* everything but the wires and the dots goes */
 		Array.prototype.slice.call(path.childNodes).forEach(function(c) {
 			if (c !== self.el.wires && c !== self.el.flows) path.removeChild(c);
 		});
 
-		h.gwKicker = span('vt-node-kicker'); h.gwTitle = span('vt-node-title'); h.gwSub = span('vt-node-sub');
-		h.gw = E('button', { 'type': 'button', 'class': 'vt-node vt-node-gw', 'click': function() { self.openDrawer('uplink', 'uplink'); } }, [
-			E('span', { 'class': 'vt-node-ico' }, [ icon('globe') ]),
-			E('span', { 'class': 'vt-node-body' }, [ h.gwKicker, h.gwTitle, h.gwSub ])
-		]);
+		var multiUp = m.uplinks && m.uplinks.length > 1;
+		if (multiUp) {
+			h.upBranches = E('div', { 'class': 'vt-wan-branches' });
+			var zones = m.wanZones || [];
+			zones.forEach(function(z) {
+				var zSec = E('div', { 'class': 'vt-wan-zone' });
+				var zTitle = E('div', { 'class': 'vt-wan-zone-title' }, [ z.label ]);
+				zSec.appendChild(zTitle);
+				z.uplinks.forEach(function(u) {
+					var un = {
+						id: u.iface,
+						data: u,
+						kicker: span('vt-node-kicker'),
+						title: span('vt-node-title'),
+						sub: span('vt-node-sub')
+					};
+					un.el = E('button', {
+						'type': 'button',
+						'class': 'vt-node vt-node-gw' + (u.isTunnel ? ' vt-node-tunnel' : ''),
+						'click': function() { self.openDrawer('uplink', u.iface); }
+					}, [
+						E('span', { 'class': 'vt-node-ico' }, [ icon(u.isTunnel ? 'lock' : 'globe') ]),
+						E('span', { 'class': 'vt-node-body' }, [ un.kicker, un.title, un.sub ])
+					]);
+					h.uplinks.push(un);
+					zSec.appendChild(un.el);
+				});
+				h.upBranches.appendChild(zSec);
+			});
+			h.gw = h.upBranches;
+		} else {
+			h.gwKicker = span('vt-node-kicker'); h.gwTitle = span('vt-node-title'); h.gwSub = span('vt-node-sub');
+			h.gw = E('button', { 'type': 'button', 'class': 'vt-node vt-node-gw', 'click': function() { self.openDrawer('uplink', 'uplink'); } }, [
+				E('span', { 'class': 'vt-node-ico' }, [ icon('globe') ]),
+				E('span', { 'class': 'vt-node-body' }, [ h.gwKicker, h.gwTitle, h.gwSub ])
+			]);
+			var singleUp = m.uplink || (m.uplinks && m.uplinks[0]);
+			if (singleUp) {
+				h.uplinks.push({ id: singleUp.iface || 'uplink', data: singleUp, el: h.gw, kicker: h.gwKicker, title: h.gwTitle, sub: h.gwSub });
+			}
+		}
 
 		h.dnVal = E('b'); h.dnUnit = E('small'); h.upVal = E('b'); h.upUnit = E('small'); h.linkMeta = span('vt-link-meta');
 		h.link = E('div', { 'class': 'vt-link-label' }, [
@@ -1782,6 +1832,7 @@ return view.extend({
 
 		h.branches = E('div', { 'class': 'vt-branches' });
 		h.watch = [ path, h.gw, h.link, h.ap, h.branches ];
+		h.uplinks.forEach(function(un) { h.watch.push(un.el); });
 		if (m.wired) {
 			m.networks.filter(function(n) { return n.up; }).slice(0, 8).forEach(function(n) {
 				var b = { id: n.name, ssids: [], kicker: span('vt-node-kicker'), title: span('vt-node-title'), addr: span('vt-node-sub vt-mono'), sub: span('vt-node-sub vt-tn') };
@@ -1857,27 +1908,52 @@ return view.extend({
 	/* this poll's text, classes and flow state on the nodes in place */
 	updateHero: function() {
 		var self = this, m = this.m, st = this.st, h = this.hero, up = m.uplink, upR = st.uplinkRate, d = m.device;
-		/* a gateway the bridge hears (an access point's router) shows its
-		   name once one is known beyond its vendor */
-		var gwHost = (m.wiredHosts || []).filter(function(c) { return c.gateway; })[0];
-		var gwName = gwHost && /^(alias|dhcp|mdns|dns)$/.test(gwHost.nameSource) ? gwHost.name : null;
-		txt(h.gwKicker, up && up.isWan ? _('Internet') : _('Gateway'));
-		txt(h.gwTitle, gwName || (up && up.gateway ? up.gateway : up && up.defaultRoute ? up.l3dev : _('No default route', 'vantage')));
-		txt(h.gwSub, gwName ? up.gateway : up && up.dns.length ? _('DNS %s').format(up.dns[0]) : _('Reachability not probed'));
+		var multiUp = m.uplinks && m.uplinks.length > 1;
 
-		txt(h.dnVal, upR ? fmt.bitsParts(upR.rx).v : fmt.DASH);
-		txt(h.dnUnit, upR ? fmt.bitsParts(upR.rx).u : '');
-		txt(h.upVal, upR ? fmt.bitsParts(upR.tx).v : fmt.DASH);
-		txt(h.upUnit, upR ? fmt.bitsParts(upR.tx).u : '');
-		txt(h.linkMeta, up ? [ up.dev, up.speed ? (up.speed.mbps >= 1000 ? (up.speed.mbps / 1000) + 'G' : up.speed.mbps + 'M') + (up.speed.duplex === 'full' ? ' FD' : up.speed.duplex === 'half' ? ' HD' : '') : null ].filter(Boolean).join(' · ') : _('no uplink'));
+		if (multiUp && h.uplinks && h.uplinks.length) {
+			var totalRx = 0, totalTx = 0;
+			h.uplinks.forEach(function(un) {
+				var u = un.data;
+				var r = st.devRates[u.statsDev] || st.devRates[u.baseDev] || st.devRates[u.l3dev] || st.devRates[u.dev] || null;
+				if (r && u.isWan) { totalRx += r.rx; totalTx += r.tx; }
+				var zLabel = u.zoneName || (u.isTunnel ? _('Tunnel') : _('WAN'));
+				txt(un.kicker, zLabel + ' · ' + u.iface);
+				var titleText = (u.ipv4 && u.ipv4[0]) ? u.ipv4[0].split('/')[0] : (u.gateway || u.l3dev || fmt.DASH);
+				txt(un.title, titleText);
+				txt(un.sub, r ? fmt.rates(r.tx, r.rx) : (u.proto ? u.proto.toUpperCase() : fmt.DASH));
+				un.active = !!(r && r.rx + r.tx > 50e3);
+				un.rate = r ? r.rx + r.tx : 0;
+			});
+			txt(h.dnVal, totalRx ? fmt.bitsParts(totalRx).v : (upR ? fmt.bitsParts(upR.rx).v : fmt.DASH));
+			txt(h.dnUnit, totalRx ? fmt.bitsParts(totalRx).u : (upR ? fmt.bitsParts(upR.rx).u : ''));
+			txt(h.upVal, totalTx ? fmt.bitsParts(totalTx).v : (upR ? fmt.bitsParts(upR.tx).v : fmt.DASH));
+			txt(h.upUnit, totalTx ? fmt.bitsParts(totalTx).u : (upR ? fmt.bitsParts(upR.tx).u : ''));
+			txt(h.linkMeta, _('%d active uplinks').format(h.uplinks.length));
+			h.upActive = !!((totalRx + totalTx > 50e3) || (upR && upR.rx + upR.tx > 50e3));
+			h.upRate = (totalRx + totalTx) || (upR ? upR.rx + upR.tx : 0);
+		} else {
+			/* a gateway the bridge hears (an access point's router) shows its
+			   name once one is known beyond its vendor */
+			var gwHost = (m.wiredHosts || []).filter(function(c) { return c.gateway; })[0];
+			var gwName = gwHost && /^(alias|dhcp|mdns|dns)$/.test(gwHost.nameSource) ? gwHost.name : null;
+			txt(h.gwKicker, up && up.isWan ? _('Internet') : _('Gateway'));
+			txt(h.gwTitle, gwName || (up && up.gateway ? up.gateway : up && up.defaultRoute ? up.l3dev : _('No default route', 'vantage')));
+			txt(h.gwSub, gwName ? up.gateway : up && up.dns.length ? _('DNS %s').format(up.dns[0]) : _('Reachability not probed'));
+
+			txt(h.dnVal, upR ? fmt.bitsParts(upR.rx).v : fmt.DASH);
+			txt(h.dnUnit, upR ? fmt.bitsParts(upR.rx).u : '');
+			txt(h.upVal, upR ? fmt.bitsParts(upR.tx).v : fmt.DASH);
+			txt(h.upUnit, upR ? fmt.bitsParts(upR.tx).u : '');
+			txt(h.linkMeta, up ? [ up.dev, up.speed ? (up.speed.mbps >= 1000 ? (up.speed.mbps / 1000) + 'G' : up.speed.mbps + 'M') + (up.speed.duplex === 'full' ? ' FD' : up.speed.duplex === 'half' ? ' HD' : '') : null ].filter(Boolean).join(' · ') : _('no uplink'));
+			h.upActive = !!(upR && upR.rx + upR.tx > 50e3);
+			h.upRate = upR ? upR.rx + upR.tx : 0;
+		}
 
 		txt(h.apKicker, m.wired ? _('This device') : _('This access point'));
 		txt(h.apTitle, d.model);
 		txt(h.apAddr, up && up.ipv4[0] ? up.ipv4[0].split('/')[0] : fmt.DASH);
 		txt(h.apUp, d.uptime != null ? _('up %s').format(fmt.duration(d.uptime)) : '');
-		h.upActive = !!(upR && upR.rx + upR.tx > 50e3);
-		h.upRate = upR ? upR.rx + upR.tx : 0;
-		if (this.backdrop) this.backdrop.update({ down: upR ? upR.rx : null, up: upR ? upR.tx : null, origin: h.ap });
+		if (this.backdrop) this.backdrop.update({ down: h.upRate ? h.upRate / 2 : (upR ? upR.rx : null), up: h.upRate ? h.upRate / 2 : (upR ? upR.tx : null), origin: h.ap });
 
 		if (m.wired) {
 			var nets = Object.create(null);
@@ -1976,7 +2052,20 @@ return view.extend({
 	wireList: function() {
 		var h = this.hero, out = [];
 		if (!h) return out;
-		out.push({ key: 'gw', from: h.gw, to: h.ap, active: h.upActive, speed: wires.speed(h.upRate), main: true });
+		if (h.uplinks && h.uplinks.length > 1) {
+			h.uplinks.forEach(function(un) {
+				out.push({
+					key: 'up:' + un.id,
+					from: un.el,
+					to: h.ap,
+					active: un.active,
+					speed: wires.speed(un.rate || 0),
+					main: un.data && un.data.isWan
+				});
+			});
+		} else if (h.gw) {
+			out.push({ key: 'gw', from: h.gw, to: h.ap, active: h.upActive, speed: wires.speed(h.upRate), main: true });
+		}
 		h.radios.forEach(function(b) {
 			out.push({ key: 'r:' + b.id, from: h.ap, to: b.el, active: b.active, speed: wires.speed(b.rate) });
 			b.ssids.forEach(function(sn) { out.push({ key: 's:' + b.id + ':' + sn.id, from: b.el, to: sn.el, active: sn.active, speed: 1 }); });
@@ -2261,15 +2350,32 @@ return view.extend({
 	   history point [ t, rx, tx ]: the uplink receives what clients
 	   download, a radio sends it. */
 	chartSeries: function() {
-		var m = this.m;
-		var list = [ { key: 'uplink', label: m.uplink ? _('Uplink %s').format(m.uplink.dev) : _('Uplink', 'vantage'), dn: 1, up: 2 } ];
+		var m = this.m, list = [];
+		var ups = (m.uplinks && m.uplinks.length) ? m.uplinks : (m.uplink ? [ m.uplink ] : []);
+		if (!ups.length) {
+			list.push({ key: 'uplink', label: _('Uplink', 'vantage'), dn: 1, up: 2 });
+		} else if (ups.length === 1) {
+			var u0 = ups[0];
+			list.push({ key: 'uplink', label: _('Uplink %s').format(u0.dev), dn: 1, up: 2 });
+		} else {
+			ups.forEach(function(u) {
+				var prefix = u.isTunnel ? _('Tunnel') : _('Uplink', 'vantage');
+				var label = prefix + ' · ' + (u.iface || u.dev);
+				list.push({ key: u.iface, label: label, dn: 1, up: 2 });
+			});
+		}
 		m.radios.forEach(function(r) { list.push({ key: r.id, label: _('%s radio').format(r.bandLabel), dn: 2, up: 1 }); });
 		return list;
 	},
 
 	paintChart: function() {
-		var el = this.el, net = this.st.hist.net, W = 600, H = 100, now = Date.now(), style = this.chartStyle;
+		var el = this.el, net = this.st.hist.net, W = 600, H = 100, now = Date.now(), style = this.chartStyle, m = this.m;
 		var list = this.chartSeries();
+		if (m && m.uplink && m.uplink.iface && m.uplink.iface !== 'uplink') {
+			if (net.uplink && (!net[m.uplink.iface] || !net[m.uplink.iface].length)) {
+				net[m.uplink.iface] = net.uplink.slice();
+			}
+		}
 		/* sample times follow the device's clock (model.sampleClock) and
 		   can run ahead of the browser's: the axis ends at the newest one */
 		list.forEach(function(s) { var h = net[s.key]; if (h && h.length) now = Math.max(now, h[h.length - 1][0]); });
@@ -3066,6 +3172,7 @@ return view.extend({
 			if (id == null) { /* malformed escape */ }
 			else if (m[1] === 'client') id = names.normMac(id);
 			else if (m[1] === 'radio') id = this.m && this.m.radios.some(function(r) { return r.id === id; }) ? id : null;
+			else if (m[1] === 'uplink') id = (id && this.m && this.m.uplinks && this.m.uplinks.some(function(u) { return u.iface === id; })) ? id : 'uplink';
 			else id = m[1];
 		}
 		if (id != null) { this.openDrawer(m[1], id); return; }
@@ -3081,7 +3188,7 @@ return view.extend({
 		var content;
 		if (d.kind === 'client') content = this.drawerClient(d.id);
 		else if (d.kind === 'radio') content = this.drawerRadio(d.id);
-		else if (d.kind === 'uplink') content = this.drawerUplink();
+		else if (d.kind === 'uplink') content = this.drawerUplink(d.id);
 		else content = this.drawerDevice();
 		dom.content(el.drawerTitle, content.title);
 		dom.content(el.drawerBody, content.body);
@@ -3368,23 +3475,38 @@ return view.extend({
 		};
 	},
 
-	drawerUplink: function() {
-		var up = this.m.uplink, r = this.st.uplinkRate;
+	drawerUplink: function(iface) {
+		var self = this, st = this.st, m = this.m;
+		var uplinks = m.uplinks || (m.uplink ? [ m.uplink ] : []);
+		var up = (typeof iface === 'string' && iface !== 'uplink')
+			? (uplinks.filter(function(u) { return u.iface === iface; })[0] || m.uplink)
+			: m.uplink;
+		var dev = up && (up.statsDev || up.dev);
+		var r = (up && (st.devRates[up.statsDev] || st.devRates[up.baseDev] || st.devRates[up.l3dev] || st.devRates[up.dev])) || (up === m.uplink ? st.uplinkRate : null);
 		function errors(n) { return fmt.N_(n, '%s error', '%s errors').format(fmt.count(n)); }
 		if (!up) return { title: [ E('span', { 'class': 'vt-drawer-name' }, [ _('Uplink', 'vantage') ]) ], body: [ E('p', { 'class': 'vt-empty-inline' }, [ _('No interface with a route is up.') ]) ] };
 		var s = up.stats || {};
+		var switcher = uplinks.length > 1 ? E('div', { 'class': 'vt-dactions' }, uplinks.map(function(u) {
+			var active = u.iface === up.iface;
+			return E('button', {
+				'type': 'button',
+				'class': 'vt-btn' + (active ? ' vt-btn-primary' : ' vt-btn-ghost'),
+				'click': function() { self.openDrawer('uplink', u.iface); }
+			}, [ icon(u.isTunnel ? 'lock' : 'globe'), E('span', {}, [ u.iface ]) ]);
+		})) : '';
 		return {
-			title: [ E('span', { 'class': 'vt-drawer-ico' }, [ icon('globe') ]), E('div', { 'class': 'vt-drawer-titles' }, [
+			title: [ E('span', { 'class': 'vt-drawer-ico' }, [ icon(up.isTunnel ? 'lock' : 'globe') ]), E('div', { 'class': 'vt-drawer-titles' }, [
 				E('div', { 'class': 'vt-drawer-name' }, [ _('Uplink · %s').format(up.iface) ]),
 				E('div', { 'class': 'vt-drawer-sub vt-mono' }, [ up.l3dev + (up.dev !== up.l3dev ? ' → ' + up.dev : '') ])
 			]) ],
 			body: [
+				switcher,
 				E('div', { 'class': 'vt-dactions' }, [ pageLink(insight.PAGES.network, _('Interfaces')), pageLink(insight.PAGES.realtime, _('Realtime graphs')) ]),
 				E('div', { 'class': 'vt-dgrid' }, [
 					E('div', { 'class': 'vt-dcard' }, [ E('div', { 'class': 'vt-dcard-label' }, [ _('From network') ]), E('div', { 'class': 'vt-dcard-value' }, [ r ? fmt.bits(r.rx) : fmt.DASH ]), E('div', { 'class': 'vt-dcard-sub' }, [ _('received on %s').format(up.dev) ]) ]),
 					E('div', { 'class': 'vt-dcard' }, [ E('div', { 'class': 'vt-dcard-label' }, [ _('To network') ]), E('div', { 'class': 'vt-dcard-value' }, [ r ? fmt.bits(r.tx) : fmt.DASH ]), E('div', { 'class': 'vt-dcard-sub' }, [ _('sent on %s').format(up.dev) ]) ])
 				]),
-				E('div', { 'class': 'vt-dspark' }, [ sparkline(this.st.hist.net.uplink || [], [ 1, 2 ], 0, 'vt-spark-up', { min: 1000, scale: bitsLabel }) ]),
+				E('div', { 'class': 'vt-dspark' }, [ sparkline((this.st.hist.net[up.iface] || (up === m.uplink ? this.st.hist.net.uplink : null) || []), [ 1, 2 ], 0, 'vt-spark-up', { min: 1000, scale: bitsLabel }) ]),
 				this.section(_('Link', 'vantage'), [ E('dl', { 'class': 'vt-kvs' }, [
 					kv(_('Carrier'), up.carrier === false ? _('No link') : _('Up', 'vantage')),
 					kv(_('Speed', 'vantage'), model.speedLabel(up.speed)),

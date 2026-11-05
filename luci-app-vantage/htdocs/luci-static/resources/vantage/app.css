@@ -769,6 +769,10 @@ html[data-darkmode="true"] .vt-app {
 }
 .vt-app .vt-node-ico .vt-ico { width: 20px; height: 20px; }
 .vt-app .vt-node-gw { justify-self: stretch; align-self: center; }
+.vt-app .vt-wan-branches { display: flex; flex-direction: column; justify-content: space-around; gap: 12px; min-width: 0; z-index: var(--vt-z-raised); }
+.vt-app .vt-wan-zone { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.vt-app .vt-wan-zone-title { font-size: var(--vt-fs-micro); font-weight: var(--vt-fw-semibold); text-transform: uppercase; letter-spacing: .08em; color: var(--vt-text-3); padding: 0 4px; }
+.vt-app .vt-node.vt-node-tunnel .vt-node-ico { background: color-mix(in oklab, var(--vt-accent-fill) 50%, var(--vt-surface-3)); }
 .vt-app .vt-node-ap { justify-self: stretch; align-self: center; padding: 12px; border-color: color-mix(in oklab, var(--vt-accent-line) 40%, var(--vt-line)); }
 .vt-app .vt-node-ap .vt-node-ico { background: var(--vt-accent-fill); color: var(--vt-accent-fill-ink); }
 .vt-app .vt-node-ap .vt-node-title { font-size: var(--vt-fs-md); }
