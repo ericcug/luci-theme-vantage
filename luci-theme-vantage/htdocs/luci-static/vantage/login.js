@@ -1,17 +1,33 @@
 /*
  * Vantage theme - login page backdrop, over the page grid: packets running
  * along the grid lines (the default) or a starfield flown through, as
- * picked under Appearance (localStorage vantage.login, per browser: unset,
- * "stars" or "none"). One canvas, no libraries: a frame is a handful of
- * batched draws, at most about 60 a second, and nothing runs while the
- * window is in the background. With reduced motion it draws one still
- * frame. Logging in speeds it up while the form posts.
+ * picked under Appearance: saved for every browser on the router
+ * (sysauth.ut's data-vt-look-login), else in this browser (localStorage
+ * vantage.login.own for one who may not save it for everyone, vantage.login
+ * from before; menu-vantage.js lookValue). One canvas, no libraries: a
+ * frame is a handful of batched draws, at most about 60 a second, and nothing runs while
+ * another window has the focus (unless Appearance's Motion when not in
+ * focus is on, picked the same way). With reduced motion it draws one still
+ * frame, with Low-power router (Appearance, picked the same way) none: the
+ * page grid alone. Logging in speeds it up while the form posts.
+ *
+ * This page means there is no session, so it also drops the history the
+ * dashboard kept in this tab (overview.js STORE_KEY): station MACs and samples
+ * shouldn't outlive a logout.
  */
 (function () {
 	'use strict';
-	var pick = null;
-	try { pick = localStorage.getItem('vantage.login'); } catch (e) {}
-	if (pick === 'none') return;
+	try { sessionStorage.removeItem('vantage.hist.v1'); } catch (e) {}
+	var v = [ null, document.documentElement.getAttribute('data-vt-look-login'), null ], ok = [ 'grid', 'stars', 'none' ], pick = 'grid', i;
+	try { v[0] = localStorage.getItem('vantage.login.own'); v[2] = localStorage.getItem('vantage.login'); } catch (e) {}
+	for (i = 2; i >= 0; i--) if (ok.indexOf(v[i]) >= 0) pick = v[i];
+	var p = [ null, document.documentElement.getAttribute('data-vt-look-power'), null ], power = 'normal';
+	try { p[0] = localStorage.getItem('vantage.power.own'); p[2] = localStorage.getItem('vantage.power'); } catch (e) {}
+	for (i = 2; i >= 0; i--) if (p[i] === 'normal' || p[i] === 'low') power = p[i];
+	if (pick === 'none' || power === 'low') return;
+	var u = [ null, document.documentElement.getAttribute('data-vt-look-unfocused'), null ], unfocused = 'still';
+	try { u[0] = localStorage.getItem('vantage.unfocused.own'); u[2] = localStorage.getItem('vantage.unfocused'); } catch (e) {}
+	for (i = 2; i >= 0; i--) if (u[i] === 'still' || u[i] === 'moving') unfocused = u[i];
 	var cv = document.createElement('canvas'), ctx = cv.getContext && cv.getContext('2d');
 	if (!ctx || typeof Path2D !== 'function') return;
 	cv.className = 'vt-login-sky';
@@ -27,10 +43,11 @@
 
 	/* Packets enter on a grid line from an edge (at the start: anywhere on
 	   the grid), turn left or right at one crossing in four, and trail off
-	   in five shades. The page grid is 32px from the top left corner, its
-	   lines 1px wide. */
+	   in five shades. The page grid starts at the top left corner, its
+	   lines 1px wide and 2rem apart (vantage.css): GRID is that in pixels,
+	   32 at the default text size, read with the window's size. */
 	function packets() {
-		var GRID = 32, SHADES = 5, ALPHA = [ .9, .55, .32, .16, .06 ];
+		var GRID = 0, SHADES = 5, ALPHA = [ .9, .55, .32, .16, .06 ];
 		var DIRS = [ [ 1, 0 ], [ 0, 1 ], [ -1, 0 ], [ 0, -1 ] ];
 		var list = [], col, boost = 1, target = 1;
 
@@ -66,6 +83,10 @@
 		return {
 			size: function () {
 				col = token('--accent-text', '#c8f031');
+				/* another text size, or a window that holds it down: other
+				   lines, and the packets start over on them */
+				var grid = 2 * parseFloat(getComputedStyle(document.documentElement).fontSize) || 32;
+				if (grid !== GRID) { GRID = grid; list.length = 0; }
 				var n = Math.min(40, Math.round(w * h / 36000));
 				while (list.length < n) list.push(spawn({}, true));
 				list.length = n;
@@ -205,8 +226,10 @@
 	draw();
 	window.addEventListener('resize', function () { size(); draw(); });
 	if (still) return;
-	window.addEventListener('blur', function () { paused = true; if (raf) cancelAnimationFrame(raf); raf = 0; });
-	window.addEventListener('focus', function () { paused = false; run(); });
+	if (unfocused !== 'moving') {
+		window.addEventListener('blur', function () { paused = true; if (raf) cancelAnimationFrame(raf); raf = 0; });
+		window.addEventListener('focus', function () { paused = false; run(); });
+	}
 	var form = document.querySelector('form.vt-login-form');
 	if (form) form.addEventListener('submit', function () { scene.go(); });
 	run();

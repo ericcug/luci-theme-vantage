@@ -5,39 +5,62 @@ promised; issues and pull requests for any of it are welcome.
 
 ## Next
 
-### Multiple access points (planned for 1.1)
+What 1.1 and 1.2 shipped and left open.
 
-Show the radios, SSIDs and clients of other OpenWrt access points on the
-main dashboard, so a router without Wi-Fi still shows the whole network
-(idea from [#5](https://github.com/anothaDev/luci-theme-vantage/pull/5)
-by @nhAsif). Design: each peer runs `luci-app-vantage` with a dedicated
-rpcd login limited to one read-only method; peer credentials live in a
-config the dashboard can't read; a background poller on the main router
-fetches peers over HTTPS with a pinned certificate and caches the result,
-so an offline peer never slows down LuCI.
+### Other access points
 
-### Search for clients, radios and networks (Ctrl+K)
+Since 1.1 the optional `luci-app-vantage-aps` shows the radios, SSIDs
+and clients of paired OpenWrt access points on the router's dashboard
+(ideas from [#5](https://github.com/anothaDev/luci-theme-vantage/pull/5)
+by @nhAsif and [#127](https://github.com/anothaDev/luci-theme-vantage/pull/127)
+by @Vikk20; see the spec, "Other access points"). Still open: access
+points without Dropbear; the collector under a user of its own instead
+of root; finding a moved access point over IPv6.
 
-The command palette searches pages only. The dashboard already knows every
-client, radio, SSID and interface; it should register them with the
-palette so that typing a name, MAC, IP or SSID jumps straight to it:
+### Per-device traffic (experimental)
 
-- clients by alias, resolved name, MAC or IP, opening the client inspector
-  (`#client=<mac>`);
-- radios by band, channel or name, opening the radio inspector
-  (`#radio=<name>`);
-- SSIDs, opening the dashboard filtered to that network;
-- interfaces, opening their LuCI page.
+Since 1.2.0 the optional `luci-app-vantage-traffic` counts the traffic
+through a router of each device that shares a port, from connection
+tracking, without firewall rules
+([#110](https://github.com/anothaDev/luci-theme-vantage/issues/110) by
+@MohdMusab; see the spec, "Per-device traffic"). It reads in a process
+of its own, so rpcd and LuCI are never held up by a read. Still open:
+what a read costs small routers with large connection tables (a tenth
+of one core at most, by design); flows offloaded to hardware; whether
+Top talkers should rank these devices; living beside nlbwmon, which
+resets the same counters.
 
-The theme must keep working without the app, so the palette needs a small,
-optional provider API (the app registers a provider if the theme is
-present) and results must be built as text nodes like everything else.
+### WireGuard tile
+
+Since 1.1, from LuCI's own `luci.wireguard getWgInstances`
+([#129](https://github.com/anothaDev/luci-theme-vantage/issues/129);
+see the spec, "WireGuard tile"). Still open: what the call costs a
+router with many peers, or with peers configured by host name, which
+LuCI's plugin looks up on every call.
+
+### Search on other pages
+
+Since 1.1 the dashboard answers the command palette (Ctrl+K) with its
+clients, radios, Wi-Fi networks and interfaces (see the spec, "Entity
+search"). Other pages can answer the same way; none does yet.
+
+### Provider tiles (experimental)
+
+Since 1.2.0 another package can put a read-only tile on the dashboard
+([#129](https://github.com/anothaDev/luci-theme-vantage/issues/129);
+for authors [`docs/TILES.md`](TILES.md), see also the spec, "Provider
+tiles"). Experimental: the contract may change in any release. Still
+open: a provider of the project's own, before the contract is called
+stable; what reading the session's ACL costs a router with many LuCI
+apps (once a page); more than three such tiles or longer ids, which
+need the theme's stored-layout form widened in its script and its
+template together; letting that one ACL read answer the dashboard's
+four group probes too.
 
 ## Later
 
-- **Tunnels and proxies in the network path:** show active tunnel
-  interfaces (TUN, WireGuard, OpenVPN) between the device and the
-  internet with their live rates, and name known proxy suites (OpenClash,
+- **Proxies in the network path:** a full-tunnel VPN already shows on its
+  line; name known proxy suites (OpenClash,
   PassWall, Mihomo, sing-box) with their running state, from a small
   table of service names. Needs one read-only ACL addition (the list of
   running services). Suite internals (nodes, rules) stay in their own

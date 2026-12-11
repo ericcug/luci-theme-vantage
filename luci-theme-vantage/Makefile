@@ -4,15 +4,15 @@
 #
 # This is free software, licensed under the GNU General Public License,
 # version 3 or (at your option) any later version.
-# Original work; see NOTICE.
+# Original work, with one font of another licence; see NOTICE.
 #
 
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-theme-vantage
-PKG_VERSION:=1.0.15
+PKG_VERSION:=1.3.4
 PKG_RELEASE:=1
-PKG_LICENSE:=GPL-3.0-or-later
+PKG_LICENSE:=GPL-3.0-or-later OFL-1.1
 
 LUCI_TITLE:=Vantage theme
 LUCI_DESCRIPTION:=A console-style LuCI theme: icon rail with flyouts, \
@@ -34,6 +34,11 @@ LUCI_MINIFY_CSS:=0
 LUCI_BASENAME:=vantage-theme
 PKG_PO_VERSION:=$(PKG_VERSION)-r$(PKG_RELEASE)
 
+# Appearance for every browser (Appearance under the colour-theme button)
+define Package/luci-theme-vantage/conffiles
+/etc/config/vantage_theme
+endef
+
 define Package/luci-theme-vantage/postrm
 #!/bin/sh
 # opkg (24.10) also runs the old package's postrm on an upgrade, as
@@ -50,6 +55,8 @@ define Package/luci-theme-vantage/postrm
 		[ -z "$$alt" ] || uci -q set luci.main.mediaurlbase="$$alt"
 	fi
 	uci -q delete luci.themes.Vantage
+	# the login page's switch (docs/INSTALL.md, Troubleshooting) is the theme's
+	uci -q delete luci.main.vantage_https
 	uci -q commit luci
 }
 exit 0

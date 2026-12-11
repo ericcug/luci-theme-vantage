@@ -142,6 +142,7 @@ function leaks(text, p) {
 	const word = v => new RegExp('(?<![a-z0-9])' + escRe(v.toLowerCase()).replace(/\s+/g, '\\s+') + '(?![a-z0-9])').test(lower);
 	for (const real of p.names.keys()) if (word(real)) out.push('name ' + checker.mask(real));
 	for (const real of p.freeform.keys()) if (real.trim().length >= 4 && word(real.trim())) out.push('uci free text ' + checker.mask(real));
+	for (const real of p.upnpDescrs.keys()) if (real.length >= 4 && word(real)) out.push('UPnP map description ' + checker.mask(real));
 	for (const [ real, demo ] of p.macs) {
 		if (real === demo) continue;
 		const eui = macToEui(real);
@@ -211,6 +212,84 @@ test('demo: canary mirror - free text, log names, MAC fragments, EUI-64, DUIDs, 
 	assert.equal(store.data('uci', 'get', { config: 'system' }).values.cfgsystem0.description, 'description-1');
 	assert.match(text, /!fw4: name-1/);
 	assert.match(text, /!fw4: Allow-Ping/);
+});
+
+/* luci-app-upnp's status (#185): a recorded reply whose descriptions and one host hint appear nowhere else */
+test('demo: a recorded UPnP status: addresses as everywhere, host hints as client names, descriptions neutral', () => {
+	const { Store } = require('../dev/replay/store');
+	const dir = mkTmp('vantage-demo-upnp-');
+	const run = path.join(dir, 'browser-2026-01-01T00-00-00-000Z');
+	fs.mkdirSync(run);
+	const LAPTOP = mac(0xa4, 0x5e, 0x60, 0x11, 0x22, 0x44);
+	/* as luci-app-upnp's plugin answers (24.10.8 and 25.12: num as text, host_hint null where no hint names the address) */
+	const rules = [
+		{ num: '1', proto: 'TCP', extport: 51413, intaddr: LAN(23), intport: 51413, descr: 'Transmission at 51413 on lucias-macbook', expires: 592, host_hint: 'lucias-macbook' },
+		{ num: '2', proto: 'UDP', extport: 3074, intaddr: LAN(41), intport: 3074, descr: "Gianluca's PS5 (Rossi)", expires: 3480, host_hint: 'gianluca-ps5' },
+		{ num: '3', proto: 'TCP', extport: 3074, intaddr: LAN(41), intport: 3074, descr: "Gianluca's PS5 (Rossi)", expires: 3480, host_hint: 'gianluca-ps5' },
+		{ num: '4', proto: 'UDP', extport: 4500, intaddr: LAN(77), intport: 4500, descr: 'NAT-PMP 4500 udp', expires: 7000, host_hint: null },
+		{ num: '5', proto: 'UDP', extport: 9308, intaddr: LAN(77), intport: 9308, descr: '', host_hint: 'tv' }
+	];
+	const rows = [
+		{ at: 1, object: 'luci.upnp', method: 'get_status', args: {}, result: [ 0, { rules } ] },
+		/* the laptop's name and address are in the host hints too */
+		{ at: 1, object: 'luci-rpc', method: 'getHostHints', args: {}, result: [ 0, { [LAPTOP.toUpperCase()]: { name: 'lucias-macbook', ipaddrs: [ LAN(23) ], ip6addrs: [] } } ] }
+	];
+	fs.writeFileSync(path.join(run, 'rpc.jsonl'), rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+
+	const store = new Store(dir, { synthetic: false, demo: true, plugins: false });
+	const text = crawl(store);
+	const canaries = [ 'lucias', 'macbook', 'gianluca', 'ps5', 'rossi', 'transmission', LAN(23), LAN(41), LAN(77), LAPTOP ];
+	assert.deepEqual(canaries.filter(c => text.toLowerCase().includes(c.toLowerCase())).map(c => checker.mask(c)), [], 'canaries left in the demo output');
+	assert.deepEqual(leaks(text, store.demo), []);
+	assert.deepEqual(checker.findings(text, null).map(f => f[1]), []);
+	const got = store.call('luci.upnp', 'get_status', {}).result[1].rules;
+	const hints = store.call('luci-rpc', 'getHostHints', {}).result[1];
+	const laptop = Object.values(hints)[0];
+	/* the address mapped as the host hints' is, the host hint named as the client is there */
+	assert.deepEqual([ got[0].intaddr, got[0].host_hint ], [ laptop.ipaddrs[0], laptop.name ]);
+	assert.deepEqual(got.map(r => r.intaddr), [ '192.0.2.23', '192.0.2.41', '192.0.2.41', '192.0.2.77', '192.0.2.77' ]);
+	/* one neutral text per description, the same original the same text; miniupnpd's own kept; none stays none */
+	assert.deepEqual(got.map(r => r.descr), [ 'Port map 1', 'Port map 2', 'Port map 2', 'NAT-PMP 4500 udp', '' ]);
+	/* a hint the mapping cannot take as a name (too short) is none; null stays null */
+	assert.match(got[1].host_hint, /^device-\d+$/);
+	assert.deepEqual([ got[2].host_hint, got[3].host_hint, got[4].host_hint ], [ got[1].host_hint, null, null ]);
+	/* everything else as recorded, and the dashboard reads it */
+	assert.deepEqual(got.map(r => [ r.num, r.proto, r.extport, r.intport, r.expires ]), rules.map(r => [ r.num, r.proto, r.extport, r.intport, r.expires ]));
+	const model = require('./luci-stub').load('vantage.model');
+	assert.deepEqual(model.upnp({ rules: got }).maps.map(m => m.descr), [ 'Port map 2', 'Port map 2', 'NAT-PMP 4500 udp', '', 'Port map 1' ]);
+	/* without --demo the recording answers as recorded */
+	assert.deepEqual(new Store(dir, { synthetic: false, plugins: false }).call('luci.upnp', 'get_status', {}).result[1].rules, rules);
+});
+
+test('demo: a recorded RPC error keeps its code only, asked exactly or by its method alone', () => {
+	const { Store } = require('../dev/replay/store');
+	const { ERROR_TEXT } = require('../dev/replay/demo');
+	const dir = mkTmp('vantage-demo-error-');
+	const run = path.join(dir, 'browser-2026-01-01T00-00-00-000Z');
+	fs.mkdirSync(run);
+	const HOST = 'rossi-attic-ap', CLIENT = mac(0xa4, 0x5e, 0x60, 0x11, 0x22, 0x33);
+	const rows = [
+		{ at: 1, object: 'luci.sample', method: 'status', args: {}, error: { code: -32002, message: `no answer from ${HOST} at ${LAN(77)}`,
+			data: { host: HOST, mac: CLIENT, path: `/etc/${HOST}.conf` } } },
+		{ at: 2, object: 'luci.sample', method: 'peers', args: {}, error: 'timeout talking to ' + HOST },
+		{ at: 3, object: 'luci.sample', method: 'up', args: {}, result: [ 0, { up: true } ] }
+	];
+	fs.writeFileSync(path.join(run, 'rpc.jsonl'), rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+
+	const store = new Store(dir, { synthetic: false, demo: true, plugins: false });
+	const quiet = console.error;
+	console.error = () => {};
+	let got;
+	/* each asked as recorded, then with other arguments (the reply of the same method) */
+	try { got = [ 'status', 'peers' ].map(m => [ store.call('luci.sample', m, {}), store.call('luci.sample', m, { n: 1 }) ]); }
+	finally { console.error = quiet; }
+	const only = code => ({ error: { code, message: ERROR_TEXT } });
+	assert.deepEqual(got, [ [ only(-32002), only(-32002) ], [ only(-32000), only(-32000) ] ]);
+	const text = crawl(store).toLowerCase();
+	assert.deepEqual([ HOST, 'rossi', CLIENT, LAN(77) ].filter(c => text.includes(c)), []);
+	assert.deepEqual(store.call('luci.sample', 'up', {}), { result: [ 0, { up: true } ] });
+	/* without --demo the recording answers as recorded */
+	assert.equal(new Store(dir, { synthetic: false, plugins: false }).call('luci.sample', 'status', {}).error.data.host, HOST);
 });
 
 test('demo: every recorded call, served in demo mode, carries no real identifiers', { skip: !hasMirror && `no mirror at ${MIRROR}` }, () => {

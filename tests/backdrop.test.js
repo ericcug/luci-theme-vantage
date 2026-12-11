@@ -55,8 +55,9 @@ test('counts and speeds follow the level and stay bounded', () => {
 test('the grid is the tile\'s dot grid in app.css', () => {
 	const css = fs.readFileSync(path.join(RES, 'vantage/app.css'), 'utf8');
 	const rule = css.match(/\.vt-hero::before \{[^}]*\}/)[0];
+	/* in rem (a hairline of 1px for the dot's place); the scene counts in sixteenths of it */
 	assert.match(rule, new RegExp(`circle at ${bd.DOT}px ${bd.DOT}px`));
-	assert.match(rule, new RegExp(`/ ${bd.GRID}px ${bd.GRID}px`));
+	assert.match(rule, new RegExp(`/ ${bd.GRID / 16}rem ${bd.GRID / 16}rem`));
 	assert.match(css, /\.vt-backdrop \{[^}]*position: absolute; left: 0; top: 0; pointer-events: none/);
 });
 
@@ -120,7 +121,7 @@ test('stars: stream from the origin, respawn inside the band, ease to the rate\'
 test('mount: one frame loop, 20 a second on a quiet uplink, none in the background, nothing left after stop()', () => {
 	const saved = {}, names = [ 'performance', 'requestAnimationFrame', 'cancelAnimationFrame', 'setTimeout', 'clearTimeout', 'ResizeObserver', 'IntersectionObserver', 'MutationObserver', 'document', 'window', 'getComputedStyle' ];
 	names.forEach(n => { saved[n] = Object.getOwnPropertyDescriptor(global, n); });
-	let now = 0, id = 1, painted = 0, io = null, reduced = false, themeFlip = null, observing = false, colour = 'rgb(1, 2, 3)';
+	let now = 0, id = 1, painted = 0, io = null, reduced = false, themeFlip = null, observing = false, colour = 'rgb(1, 2, 3)', moves = false;
 	const mq = {};
 	const rafs = new Map(), timers = new Map(), on = { doc: {}, win: {} };
 	const add = t => (ev, fn) => { (t[ev] = t[ev] || []).push(fn); };
@@ -135,14 +136,16 @@ test('mount: one frame loop, 20 a second on a quiet uplink, none in the backgrou
 	set('ResizeObserver', class { observe() {} disconnect() {} });
 	set('IntersectionObserver', class { constructor(cb) { io = cb; } observe() {} disconnect() {} });
 	set('MutationObserver', class { constructor(cb) { themeFlip = cb; } observe(el, o) { observing = o.attributeFilter.join(); } disconnect() { observing = false; } });
-	const ctx = { setTransform() {}, clearRect() { painted++; }, save() {}, restore() {}, beginPath() {}, rect() {}, clip() {}, stroke() {}, fill() {}, fillStyle: '#000', strokeStyle: '#000' };
+	let drawn = null, clip = null;
+	const ctx = { setTransform(a) { drawn = { scale: a }; }, clearRect(x, y, w, h) { painted++; drawn.w = w; drawn.h = h; }, save() {}, restore() {}, beginPath() {}, rect(x, y, w, h) { clip = { x, y, w, h }; }, clip() {}, stroke() {}, fill() {}, fillStyle: '#000', strokeStyle: '#000' };
 	const canvas = { style: {}, setAttribute() {}, getContext: () => ctx, isConnected: true, parentNode: null };
 	set('document', { hidden: false, hasFocus: () => true, documentElement: {}, createElement: () => canvas, addEventListener: add(on.doc), removeEventListener: rem(on.doc) });
 	set('window', { devicePixelRatio: 1, addEventListener: add(on.win), removeEventListener: rem(on.win),
 		matchMedia: q => ({ get matches() { return /reduced/.test(q) && reduced; }, addEventListener: (e, f) => { mq[q] = f; }, removeEventListener: () => { delete mq[q]; } }) });
-	set('getComputedStyle', () => ({ color: colour }));
+	let styleReads = 0, rectReads = 0;
+	set('getComputedStyle', () => { styleReads++; return { color: colour }; });
 	const rect = (l, t, w, h) => ({ left: l, top: t, right: l + w, bottom: t + h, width: w, height: h });
-	const host = { clientLeft: 0, clientTop: 0, clientWidth: 1200, clientHeight: 700, getBoundingClientRect: () => rect(0, 0, 1200, 700), insertBefore(c) { c.parentNode = { removeChild() {} }; }, firstChild: null };
+	const host = { clientLeft: 0, clientTop: 0, clientWidth: 1200, clientHeight: 700, getBoundingClientRect: () => { rectReads++; return rect(0, 0, 1200, 700); }, insertBefore(c) { c.parentNode = { removeChild() {} }; }, firstChild: null };
 	const band = { getBoundingClientRect: () => rect(20, 60, 1160, 400) };
 	let pending = 0;
 	const run = ms => { const end = now + ms; while (now < end) { now++;
@@ -151,17 +154,33 @@ test('mount: one frame loop, 20 a second on a quiet uplink, none in the backgrou
 		pending = Math.max(pending, rafs.size + timers.size); } };
 	const frames = ms => { const p = painted; run(ms); return painted - p; };
 	try {
-		const b = bd.mount(host, band, 'grid');
+		/* mounted before the tile is in the page, as render() does: the
+		   theme's colours are read once it is */
+		canvas.isConnected = false;
+		const b = bd.mount(host, band, 'grid', { unfocused: () => moves });
+		canvas.isConnected = true;
 		b.update({ down: 2e4, up: 1e4 });
 		const quiet = frames(1000);
+		assert.equal(ctx.strokeStyle, 'rgb(1, 2, 3)', 'the theme\'s colour, not the fallback');
 		assert.ok(quiet >= 18 && quiet <= 22, 'about 20 a second: ' + quiet);
 		b.update({ down: 5e7, up: 1e7 });
 		const busy = frames(1000);
 		assert.ok(busy >= 28 && busy <= 32, 'about 30 a second: ' + busy);
+		/* a poll reads no colour (a theme switch does) and no geometry:
+		   the next frame drawn reads it, once however many polls came */
+		styleReads = rectReads = 0;
+		b.update({ down: 4e7, up: 1e7 }); b.update({ down: 5e7, up: 1e7 });
+		assert.deepEqual([ styleReads, rectReads ], [ 0, 0 ], 'nothing read during the poll');
+		run(80);
+		assert.deepEqual([ styleReads, rectReads ], [ 0, 1 ], 'the geometry once, with the frame');
 		for (let i = 0; i < 50; i++) { b.update({ down: i * 1e6, up: 1e5 }); fire(on.win, 'focus'); fire(on.doc, 'visibilitychange'); run(5); }
 		assert.equal(pending, 1, 'never more than one frame or wait pending');
 		fire(on.win, 'blur'); run(40);
 		assert.equal(frames(1000), 0, 'another window has the focus');
+		/* Motion when not in focus (#131): the caller says, asked when it runs */
+		moves = true; b.pause(false); assert.ok(frames(500) > 5, 'on without the focus when picked');
+		moves = false; b.pause(false); run(40);
+		assert.equal(frames(1000), 0, 'and off again');
 		fire(on.win, 'focus'); assert.ok(frames(500) > 5, 'back on focus');
 		document.hidden = true; fire(on.doc, 'visibilitychange'); run(40);
 		assert.equal(frames(1000), 0, 'tab hidden');
@@ -191,6 +210,21 @@ test('mount: one frame loop, 20 a second on a quiet uplink, none in the backgrou
 		assert.equal(Object.values(on.doc).flat().length + Object.values(on.win).flat().length, 0, 'every listener removed');
 		assert.deepEqual(Object.keys(mq), [], 'media listeners removed');
 		assert.equal(observing, false, 'theme observer disconnected');
+		/* the scene counts in the stylesheet's units: the canvas covers the same pixels, drawn opts.unit times as large,
+		   so the lattice stays on the stylesheet's dots at any text size; a unit is a pixel without it */
+		assert.deepEqual([ canvas.style.width, canvas.width, drawn ], [ '1200px', 1200, { scale: 1, w: 1200, h: 700 } ]);
+		const big = bd.mount(host, band, 'grid', { unit: () => 2 });
+		big.update({ down: 2e4, up: 1e4 }); run(200);
+		assert.deepEqual([ canvas.style.width, canvas.style.height, canvas.width, canvas.height, drawn ], [ '1200px', '700px', 1200, 700, { scale: 2, w: 600, h: 350 } ]);
+		assert.deepEqual(clip, { x: 0, y: 30, w: 600, h: 200 }, 'clipped to the band normally');
+		big.stop();
+		/* a held tile (.vt-held) keeps its height while .vt-path shrinks: fill down to the tile's bottom */
+		host.classList = { contains: c => c === 'vt-held' };
+		const held = bd.mount(host, band, 'grid', { unit: () => 2 });
+		held.update({ down: 2e4, up: 1e4 }); run(200);
+		assert.deepEqual(clip, { x: 0, y: 30, w: 600, h: 320 }, 'held tile fills to tile bottom instead of clipping above held space');
+		held.stop();
+		delete host.classList;
 	}
 	finally {
 		names.forEach(n => { if (saved[n]) Object.defineProperty(global, n, saved[n]); else delete global[n]; });
@@ -245,6 +279,22 @@ test('backdrop pick: read back, junk ignored, a change restyles and is remembere
 		self.setBackdrop('grid');
 		assert.ok(!('vantage.backdrop.v1' in store), 'the default is not stored');
 		assert.deepEqual(styled, [ 'stars', 'none', 'grid' ]);
+	});
+});
+
+test('backdrop pick: one made in another tab is followed, other keys are not', () => {
+	const view = loadView();
+	withStorage({}, (store) => {
+		const heard = {}, styled = [];
+		global.window.addEventListener = (type, fn) => { heard[type] = fn; };
+		const self = Object.create(view);
+		self.initState({});
+		self.backdrop = { style: s => styled.push(s) };
+		store['vantage.backdrop.v1'] = 'stars';
+		heard.storage({ key: 'vantage.cpu' });
+		assert.deepEqual(styled, []);
+		heard.storage({ key: 'vantage.backdrop.v1' });
+		assert.deepEqual(styled, [ 'stars' ]);
 	});
 });
 

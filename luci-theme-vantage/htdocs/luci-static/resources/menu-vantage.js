@@ -10,8 +10,8 @@
  * Renders the icon rail + flyouts (bottom bar + sheet on phones), the
  * breadcrumb, level-3 page tabs, the Ctrl+K / "/" command palette, the host
  * chip, the theme switch and decorates LuCI's #indicators. Everything here is
- * built from ui.menu (ACL filtered server side) and rpc; the templates stay
- * data-free.
+ * built from ui.menu (ACL filtered server side) and rpc, but for what a page
+ * hands the palette (PALETTE_EVENT); the templates stay data-free.
  *
  * DOM rule: LuCI's E()/dom.append() assign a plain string argument to
  * innerHTML, so every piece of text (menu titles, breadcrumbs, palette
@@ -30,6 +30,122 @@ const LOGIN_KEY = 'vantage.login';      /* read by the login page's login.js */
    picked here when the dashboard is installed; the dashboard listens for BACKDROP_EVENT */
 const BACKDROP_KEY = 'vantage.backdrop.v1';
 const BACKDROP_EVENT = 'vantage:backdrop';
+/* Low-power router (#101), with the dashboard: it asks for the slow parts
+   less often and nothing moves (no backdrop, no flow dots, none on the
+   login page either); the dashboard reads data-vt-power and listens for
+   POWER_EVENT */
+const POWER_EVENT = 'vantage:power';
+/* Motion when not in focus (#131): off, nothing moves while another
+   window has the focus (the refresh dot here, the dashboard's ring, flow
+   dots and backdrop, the login page's particles), as a moving part keeps
+   the browser drawing; on, they go on. The dashboard reads
+   data-vt-unfocused and listens for UNFOCUSED_EVENT */
+const UNFOCUSED_EVENT = 'vantage:unfocused';
+/* Speed units (the dashboard's traffic, the Appearance group the app reads
+   too): the dashboard reads data-vt-units and listens for UNITS_EVENT */
+const UNITS_EVENT = 'vantage:units';
+/* The refresh dot's pulse is a CSS animation; running on the compositor it
+   makes the browser draw a frame on every display refresh, sixty a second,
+   on every page that polls, for a pulse five seconds long. Paused through
+   the Web Animations API and stepped MOTION_MS apart instead, the page
+   draws 15 frames a second. The dashboard moves more (its ring, flow dots
+   and backdrop) on a clock of its own and sends each tick as MOTION_EVENT:
+   while those arrive the dot follows them, so the page still draws one set
+   of frames */
+const MOTION_MS = 66;
+const MOTION_EVENT = 'vantage:tick';
+/* Appearance for every browser: saved on the router, in
+   /etc/config/vantage_theme (section appearance), by whoever may (rpcd
+   group luci-theme-vantage); header.ut and sysauth.ut hand its values over
+   as data-vt-look-<name>, and data-vt-look-save says whether this login
+   may save: 'yes', 'relogin' (it would at a new login: one from before
+   the group existed) or 'no'. A pick made without that right stays in
+   this browser (the own key) and wins here, but not for a login that may
+   save (those keys are dropped then); this browser's last pick (the old
+   key, also what the dashboard reads under another theme) counts until
+   the router has one. */
+/* this package's version, as its Makefile has it (tests/version.test.js) */
+const VERSION = '1.3.4';
+/* Check for updates (Appearance): when asked, and never on its own unless
+   the daily check below is on, the browser reads the project's 24.10
+   package list on GitHub Pages (the same release as 25.12's), without
+   cookies or a referrer. Only a version number passes; the link is a
+   constant, to the latest release. */
+const UPDATE_INDEX = 'https://anothadev.github.io/luci-theme-vantage/24.10/Packages';
+/* the theme's entry in that list; up here, as jsmin reads a "/" right
+   after => as a division and drops the space inside it (every packaged
+   check before 1.0.18 failed that way) */
+const UPDATE_ENTRY = /^Package: luci-theme-vantage$/m;
+/* The daily check (#133), off unless picked under Appearance: this browser
+   then asks that list by itself, at most once in UPDATE_EVERY, from a page
+   of this theme that is open and in view. Asking shows the list's host
+   this computer's address, so the pick is this browser's alone: it is not
+   in LOOK, never goes to /etc/config/vantage_theme, and the login page
+   knows nothing of it. Kept with it: the last try and the version the
+   list had, { at, latest }. */
+const UPDATE_AUTO_KEY = 'vantage.update.auto';
+const UPDATE_LAST_KEY = 'vantage.update.last';
+const UPDATE_EVERY = 24 * 3600 * 1000;
+/* the list is a few kilobytes: one that says it is larger than this is
+   not read, and no more than this of one is looked at */
+const UPDATE_MAX = 262144;
+
+const LOOK = {
+	theme: { own: 'vantage.theme.own', before: THEME_KEY, ok: [ 'auto', 'light', 'dark' ] },
+	login: { own: 'vantage.login.own', before: LOGIN_KEY, ok: [ 'grid', 'stars', 'none' ] },
+	backdrop: { own: 'vantage.backdrop.own', before: BACKDROP_KEY, ok: [ 'grid', 'stars', 'none' ] },
+	power: { own: 'vantage.power.own', before: 'vantage.power', ok: [ 'normal', 'low' ] },
+	unfocused: { own: 'vantage.unfocused.own', before: 'vantage.unfocused', ok: [ 'still', 'moving' ] },
+	/* what shows next to the logo; the hostname and model come from system board */
+	brand: { own: 'vantage.brand.own', before: 'vantage.brand', ok: [ 'none', 'hostname', 'model' ] },
+	/* what the dashboard reads traffic in; the app's own (fmt.setSpeedUnits) */
+	units: { own: 'vantage.units.own', before: 'vantage.units', ok: [ 'bits', 'bytes' ] },
+	/* how often the dashboard rates the clients it can rate faster, in
+	   seconds (#178); it reads data-vt-rates at each step */
+	rates: { own: 'vantage.rates.own', before: 'vantage.rates', ok: [ '5', '2' ] },
+	/* the size of everything, in percent of the browser's own text size
+	   (vantage.css, html; text.js) */
+	text: { own: 'vantage.text.own', before: 'vantage.text', ok: [ '100', '125', '150', '200' ] }
+};
+const LOOK_SYNC = 'vantage.look';         /* another tab saved one: { name, value } */
+const LOOK_LOCK = 'vantage.look.save';    /* one tab saves at a time (lookWrite) */
+const LOOK_LOCK_TICK = 50;                /* ms from writing the lock to reading it back, and between tries */
+const LOOK_LOCK_MS = 5000;                /* a lock this old was left behind; and the longest a save waits for one */
+const LOOK_SET_EVENT = 'vantage:backdrop-set';   /* the dashboard's own picker hands its pick over */
+/* The dashboard's Customize saves its chart style, network path form and
+   layouts with the Appearance, in one write when it is done: { values,
+   done(ok) }. The template reads them back with these same rules. */
+const VIEW_SAVE_EVENT = 'vantage:view-save';
+const VIEW_CHARTS = [ 'overlay', 'log', 'mirror', 'mirror-split', 'lanes' ];
+const VIEW_PATHS = [ 'full', 'compact' ];
+const VIEW_LAYOUT = /^(default|[a-z]{1,8}:[0-3]:[1-4](:h)?( [a-z]{1,8}:[0-3]:[1-4](:h)?){0,12})$/;
+/* The palette finds more than pages where someone answers PALETTE_EVENT:
+   the dashboard, while its page is open, with its clients, radios, Wi-Fi
+   networks and interfaces (luci-app-vantage view/vantage/overview.js,
+   searchEntries). The palette sends the event on window when it opens and
+   each time the query changes, detail { query, add }; a listener hands
+   add(), there and then, a list narrowed to the query, of at most
+   PROVIDED_MAX entries a kind:
+     kind    'client', 'radio', 'ssid' or 'interface': the header it goes under
+     title   its name, matched as a page's title is
+     detail  the row's second text (an address, a channel); optional
+     words   what else finds it and is never shown (a MAC); optional
+     run     a function: what Enter or a click does
+   With no one listening (any other page, no dashboard) it lists pages
+   only. What comes back is someone else's data: an entry not of this form
+   is dropped (providedEntries), its texts only ever become text nodes and
+   nothing of it goes into a URL. */
+const PALETTE_EVENT = 'vantage:palette';
+const PROVIDED_KINDS = [ 'client', 'radio', 'ssid', 'interface' ];
+const PROVIDED_MAX = 8;
+const PROVIDED_SCAN = 64;                 /* entries looked at, of however many came */
+const PROVIDED_TEXT = 128, PROVIDED_WORDS = 512;
+const callLookSet = rpc.declare({ object: 'uci', method: 'set', params: [ 'config', 'section', 'values' ], reject: true });
+const callLookCommit = rpc.declare({ object: 'uci', method: 'commit', params: [ 'config' ], reject: true });
+/* While an apply awaits its rollback, rpcd refuses commit and revert alike, but not set: a pick set
+   then could not be taken back, and would go out unseen with the next Save & Apply. So a save starts
+   with this revert, which has nothing to undo and is refused in just that case. */
+const callLookRevert = rpc.declare({ object: 'uci', method: 'revert', params: [ 'config' ], reject: true });
 
 /* 24px stroke icons, drawn for this theme: constant [tag, attributes] lists,
    built with createElementNS (no markup parsing, no user data) */
@@ -115,15 +231,138 @@ function svgEl(tag, attrs) {
 	return el;
 }
 
+/* an icon of the theme's: its size is in the stylesheet's units, which
+   reads it from the width attribute (vantage.css, svg.vt-svg) */
 function svg(name, size) {
 	const s = svgEl('svg', {
-		'viewBox': '0 0 24 24', 'width': size || 20, 'height': size || 20, 'aria-hidden': 'true', 'focusable': 'false'
+		'viewBox': '0 0 24 24', 'width': size || 20, 'height': size || 20, 'class': 'vt-svg', 'aria-hidden': 'true', 'focusable': 'false'
 	});
 	(ICONS[name] || ICONS.generic).forEach(part => s.appendChild(svgEl(part[0], part[1])));
 	return s;
 }
 
 function storageGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+
+/* '1.0.16' or '1.0.16-r1' -> [ 1, 0, 16 ]; null for anything else */
+function versionParts(v) {
+	const m = /^(\d{1,4}(?:\.\d{1,4}){1,3})(?:-r\d{1,4})?$/.exec(String(v == null ? '' : v));
+	return m ? m[1].split('.').map(Number) : null;
+}
+function newerVersion(a, b) {
+	for (let i = 0; i < Math.max(a.length, b.length); i++)
+		if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
+	return false;
+}
+/* the theme's version in an opkg package list, without its release */
+function listedVersion(text) {
+	const block = String(text || '').split(/\n\s*\n/).find(b => UPDATE_ENTRY.test(b));
+	const m = block && /^Version: (\S+)$/m.exec(block);
+	return m && versionParts(m[1]) ? m[1].replace(/-r\d+$/, '') : null;
+}
+/* The list's text, no more than UPDATE_MAX bytes of it: read as it
+   arrives and called off there, so a list that gives no length, or one
+   sent compressed, is never taken whole. A browser that hands out no
+   stream takes it whole, as before. */
+function listText(r) {
+	const reader = r.body && typeof r.body.getReader === 'function' && typeof TextDecoder === 'function' ? r.body.getReader() : null;
+	if (!reader) return r.text();
+	const dec = new TextDecoder();
+	let text = '', left = UPDATE_MAX;
+	const more = () => reader.read().then(c => {
+		if (c.done) return text + dec.decode();
+		const part = c.value.subarray(0, left);
+		text += dec.decode(part, { stream: true });
+		left -= part.length;
+		return left > 0 ? more() : Promise.resolve(reader.cancel()).then(() => text, () => text);
+	});
+	return more();
+}
+/* the daily check's last try as kept, { at, latest }: a time, and a
+   version or null (none read); null for anything else */
+function updateMemory(text) {
+	let m = null;
+	try { m = JSON.parse(text); } catch (e) {}
+	if (!m || typeof m.at !== 'number' || !isFinite(m.at)) return null;
+	return { at: m.at, latest: (typeof m.latest === 'string' && versionParts(m.latest)) ? m.latest : null };
+}
+/* a check is due unless one was tried in the UPDATE_EVERY before `now`
+   (a try dated ahead of the clock does not count) */
+function updateDue(mem, now) {
+	return !(mem && mem.at <= now && now - mem.at < UPDATE_EVERY);
+}
+/* the version to tell about: the one the list had, when newer than `running` */
+function newerKnown(mem, running) {
+	const a = mem && versionParts(mem.latest), b = versionParts(running);
+	return (a && b && newerVersion(a, b)) ? mem.latest : null;
+}
+
+/* the value in force, from [ pending, own, router, before ]: the first
+   the theme knows, else the first choice (the default); the templates'
+   inline scripts and login.js do the same without the pending one */
+function lookValue(ok, list) {
+	for (const v of list) if (ok.indexOf(v) >= 0) return v;
+	return ok[0];
+}
+/* A save's turn without Web Locks: the lock is a key in this browser's
+   storage, { token, at }. A tab writes its own, waits a tick and reads it
+   back, and has the turn only if the key still carries its token: of two
+   tabs writing at once the later write stands, and the other waits for
+   the key to go. A lock older than LOOK_LOCK_MS was left behind (a tab
+   closed mid-save) and is taken. The lock never stops a save: storage
+   that keeps nothing (no lock to read right after writing one), or a
+   turn not had within LOOK_LOCK_MS, and it saves as before, without
+   the lock. Not as strict as a real lock: a save that takes
+   longer than LOOK_LOCK_MS, or one that gave up waiting, can still run
+   beside another. */
+function lookTurn(write) {
+	const token = Math.random().toString(36).slice(2) + '.' + Date.now().toString(36), started = Date.now();
+	const lock = () => { let l = null; try { l = JSON.parse(storageGet(LOOK_LOCK)); } catch (e) {} return l && typeof l.at === 'number' ? l : null; };
+	const mine = () => { const l = lock(); return !!l && l.token === token; };
+	const free = () => { if (mine()) storageSet(LOOK_LOCK, null); };
+	const later = f => new Promise(r => setTimeout(r, LOOK_LOCK_TICK)).then(f);
+	const turn = () => {
+		const now = Date.now(), waited = now - started, l = lock();
+		if (waited < 0 || waited >= LOOK_LOCK_MS) return write();
+		if (l && l.token !== token && now >= l.at && now - l.at < LOOK_LOCK_MS) return later(turn);
+		storageSet(LOOK_LOCK, JSON.stringify({ token: token, at: now }));
+		/* no lock there at all: this storage keeps nothing. Another tab's,
+		   landed in between, is no such case: the tick below finds it */
+		if (!lock()) return write();
+		return later(() => mine() ? write().then(v => { free(); return v; }, e => { free(); throw e; }) : turn());
+	};
+	return turn();
+}
+/* One save: revert, set, commit, on staging that every tab of this login
+   shares. So one tab at a time, or another tab's revert would drop what
+   this one has set before its commit, and both would say saved: under a
+   Web Lock, which reaches as far as the login does (this browser's tabs),
+   and where the browser has none (a page not served over HTTPS), under
+   the lock kept in its storage (lookTurn). */
+function lookWrite(values) {
+	const write = () => callLookRevert('vantage_theme')
+		.then(() => callLookSet('vantage_theme', 'appearance', values))
+		.then(() => callLookCommit('vantage_theme').catch(e => callLookRevert('vantage_theme').then(() => { throw e; }, () => { throw e; })));
+	const locks = typeof navigator === 'object' && navigator ? navigator.locks : null;
+	return locks && typeof locks.request === 'function' ? locks.request(LOOK_LOCK, write) : lookTurn(write);
+}
+function viewValue(name, value) {
+	if (name === 'chart') return VIEW_CHARTS.indexOf(value) >= 0;
+	if (name === 'path') return VIEW_PATHS.indexOf(value) >= 0;
+	return /^layout_(wide|mid|narrow)(_wired)?$/.test(name) && typeof value === 'string' && VIEW_LAYOUT.test(value);
+}
+
+/* the router's value of one, as the templates set it (literal names) */
+function setLookAttr(root, name, value) {
+	if (name === 'theme') root.setAttribute('data-vt-look-theme', value);
+	else if (name === 'login') root.setAttribute('data-vt-look-login', value);
+	else if (name === 'backdrop') root.setAttribute('data-vt-look-backdrop', value);
+	else if (name === 'power') root.setAttribute('data-vt-look-power', value);
+	else if (name === 'unfocused') root.setAttribute('data-vt-look-unfocused', value);
+	else if (name === 'brand') root.setAttribute('data-vt-look-brand', value);
+	else if (name === 'units') root.setAttribute('data-vt-look-units', value);
+	else if (name === 'rates') root.setAttribute('data-vt-look-rates', value);
+	else if (name === 'text') root.setAttribute('data-vt-look-text', value);
+}
 function storageSet(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) {} }
 
 function isTyping(el) {
@@ -192,46 +431,173 @@ function pathScore(query, path) {
 }
 
 /* Palette results for a query, best first: entries whose title matches,
-   or only when no title does, those whose path does. Equal scores go to
-   the shallower entry (Network › Wireless before a Wireless tab). */
+   or only when no title does, those whose path does (a provider's entry:
+   its second text and its words, `find`). Equal scores go to the
+   shallower entry (Network › Wireless before a Wireless tab). */
 function rankPalette(query, pool) {
 	const onTitle = [], onPath = [];
 	for (const e of pool) {
 		const t = fuzzy(query, e.title);
 		if (t) { onTitle.push({ e, score: t.score, idx: t.idx }); continue; }
-		const p = pathScore(query, e.path);
+		const p = pathScore(query, e.find || e.path);
 		if (p != null) onPath.push({ e, score: p, idx: [] });
 	}
 	const depth = r => (r.e.segs || []).length;
 	return (onTitle.length ? onTitle : onPath).sort((a, b) => (b.score - a.score) || (depth(a) - depth(b)));
 }
 
+/* the header of a provider's kind (PROVIDED_KINDS); null for any other */
+function kindTitle(kind) {
+	switch (kind) {
+	case 'client': return _('Clients');
+	case 'radio': return _('Radios');
+	case 'ssid': return _('Wireless networks', 'vantage-theme');
+	case 'interface': return _('Interfaces');
+	}
+	return null;
+}
+
+/* What a provider handed over (see PALETTE_EVENT), as palette entries:
+   those of the form only, the first PROVIDED_MAX of a kind, of the first
+   PROVIDED_SCAN looked at. An entry's function is kept as it came and
+   called with nothing; what it throws stays with it. */
+function providedEntries(list) {
+	const out = [], n = new Map();
+	const within = (v, max) => typeof v === 'string' && v.length <= max;
+	for (const p of Array.isArray(list) ? list.slice(0, PROVIDED_SCAN) : []) {
+		if (!p || typeof p !== 'object') continue;
+		const kind = p.kind, title = p.title, run = p.run;
+		const detail = p.detail == null ? '' : p.detail, words = p.words == null ? '' : p.words;
+		const group = kindTitle(kind);
+		if (!group || typeof run !== 'function' || !within(title, PROVIDED_TEXT) || !title.trim() ||
+		    !within(detail, PROVIDED_TEXT) || !within(words, PROVIDED_WORDS)) continue;
+		n.set(kind, (n.get(kind) || 0) + 1);
+		if (n.get(kind) > PROVIDED_MAX) continue;
+		out.push({ kind, group, title, path: detail, find: detail + ' ' + words, run: () => {
+			try { run(); }
+			catch (e) { if (window.console) console.warn('vantage: palette entry', e); }
+		} });
+	}
+	return out;
+}
+
+/* The palette with a query: the pages as rankPalette left them and, where
+   a provider answered, its entries ranked the same way a kind at a time,
+   each kind under its header. The part that holds the best match comes
+   first, the pages on a tie; while they lead they go without a header,
+   as they do alone. pages: [ { e, score, idx } ]; provided:
+   providedEntries'; pagesHead: the pages' header -> [ { r, head, path } ] */
+function paletteSections(query, pages, provided, pagesHead) {
+	const parts = [ { rows: pages, head: pagesHead, pages: true } ];
+	for (const kind of PROVIDED_KINDS) {
+		const mine = provided.filter(e => e.kind === kind);
+		if (mine.length) parts.push({ rows: rankPalette(query, mine), head: mine[0].group });
+	}
+	/* sort() keeps the order of equals: the pages, then the kinds as listed */
+	const order = parts.filter(p => p.rows.length).sort((a, b) => b.rows[0].score - a.rows[0].score);
+	return order.flatMap((p, n) => p.rows.map((r, i) => ({ r, head: (i || (p.pages && !n)) ? null : p.head, path: r.e.path })));
+}
+
 /* The palette without a query: rows under their category's header, which
    a category of one row goes without. Under a header a row's path leaves
    the category out (a tab shows its page only); a row without one keeps
-   its whole path. results: [ { e } ] in index order -> [ { r, head, path } ] */
+   its whole path. A provider's entries (e.kind) always have their header,
+   as their second text is no path and says nothing of the kind.
+   results: [ { e } ] in index order -> [ { r, head, path } ] */
 function paletteLayout(results) {
 	const size = new Map();
 	for (const r of results) size.set(r.e.group, (size.get(r.e.group) || 0) + 1);
 	let prev = null;
 	return results.map(r => {
-		const g = r.e.group, headed = size.get(g) > 1;
+		const g = r.e.group, headed = size.get(g) > 1 || !!r.e.kind;
 		const head = (headed && g !== prev) ? g : null;
 		prev = g;
 		let path = r.e.path || '';
+		if (r.e.kind) return { r, head, path };
 		if (headed && path === g) path = '';
 		else if (headed && path.startsWith(g + ' › ')) path = path.slice(g.length + 3);
 		return { r, head, path };
 	});
 }
 
-/* cells holding only addresses, counters, rates or durations get the mono stack */
-const UNITS = /(?<![A-Za-z])(?:[kKMGTP]?i?B(?:\/s)?|[kMG]?bit\/s|[kMG]?bps|dBm|dB|[kMG]?Hz|ms|us|MCS|NSS|EHT|HE|VHT|HT|pkts?|packets|bytes|min|d|h|m|s)(?![A-Za-z])/g;
+/* what makes a description part of the form and not help text: a control
+   or a LuCI widget in it (a hidden input alone is a form's bookkeeping) */
+const HELP_NOT = 'input:not([type="hidden"]), select, textarea, button, .btn, .cbi-button, .cbi-dropdown, .cbi-dynlist';
+
+/* cells holding only addresses, counters, rates or durations get the mono
+   stack. A unit starts the text or follows something that is no letter,
+   which the pattern takes with it and technical() puts back: a lookbehind
+   would say the same, and Safari before 16.4 cannot read this file with one */
+const UNITS = /(^|[^A-Za-z])(?:[kKMGTP]?i?B(?:\/s)?|[kMG]?bit\/s|[kMG]?bps|dBm|dB|[kMG]?Hz|ms|us|MCS|NSS|EHT|HE|VHT|HT|pkts?|packets|bytes|min|d|h|m|s)(?![A-Za-z])/g;
 function technical(text) {
 	const t = text.trim();
 	if (!t || t.length > 120 || !/\d/.test(t)) return false;
-	const rest = t.replace(UNITS, '');
+	const rest = t.replace(UNITS, '$1');
 	return /\d/.test(rest) && /^[\s0-9a-fA-F.:,\/%()+\-x[\]~=]*$/.test(rest);
+}
+
+/* Columns of numbers and addresses: LuCI's titles for the columns that
+   vantage.css keeps on one line by English words in a cell's data-title
+   ("cells: numbers and addresses never break"), in LuCI 25.12 and 24.10.
+   A cell's data-title is its column's title as shown, so in another
+   language those rules miss it and "11h 50m 29s" wraps (#111); a cell
+   whose title is LuCI's translation of one of these takes .vt-nowrap. */
+const NOWRAP_TITLES = [ 'CPU usage (%)', 'DUID', 'Gateway', 'IP address', 'IPv4 address', 'IPv6 address', 'IPv6 addresses',
+	'Lease time remaining', 'MAC address', 'Memory usage (%)', 'Metric', 'PID', 'Priority', 'Remaining time', 'Source',
+	'Start priority', 'Target' ];
+
+/* a column title as compared: uppercase, as the theme shows it (LuCI takes
+   a cell's data-title from its heading's innerText), spaces collapsed. The
+   browser uppercases by the page's language (lang: Turkish i becomes İ,
+   Greek loses its accents), so this does too */
+function titleKey(text, lang) {
+	const s = String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
+	try { return s.toLocaleUpperCase(lang || undefined); }
+	catch (e) { return s.toUpperCase(); }
+}
+
+/* the titleKey()s of NOWRAP_TITLES as tr (LuCI's _) translates them, those
+   that differ from the English the CSS matches: none in English */
+function nowrapTitles(tr, lang) {
+	const out = new Set();
+	NOWRAP_TITLES.forEach(t => {
+		const s = tr(t);
+		if (typeof s === 'string' && s !== t && s.trim()) out.add(titleKey(s, lang));
+	});
+	return out;
+}
+
+/* Is a table in a scroller of its own, below root (the page's content)?
+   The table or an ancestor that scrolls or cuts what it holds is what
+   its sticky header is placed in, in place of the page: vantage.css
+   keeps the header under the top bar by --stick-top, and in such a box
+   that pushed it down over the first rows (#206) */
+function ownScroller(table, root, styleOf) {
+	for (let p = table; p && p !== root; p = p.parentElement) {
+		const s = styleOf(p);
+		if (/auto|scroll|hidden/.test(s.overflowX + ' ' + s.overflowY)) return true;
+	}
+	return false;
+}
+
+/* The tables a batch of DOM changes may have put in another place, for
+   ownScroller to be asked again: those in a subtree that came (a table
+   that is moved brings the answer of where it was) and those at or under
+   an element whose class or style changed (either can make it a scroller,
+   or stop it being one). Rows and cell text that come and go name none,
+   so a page that polls keeps its answers. */
+function staleTables(records) {
+	const out = new Set();
+	const under = el => {
+		if (el.nodeType !== 1) return;
+		if (el.matches('table, .table')) out.add(el);
+		el.querySelectorAll('table, .table').forEach(t => out.add(t));
+	};
+	for (const r of records) {
+		if (r.type === 'attributes') under(r.target);
+		else if (r.type === 'childList') r.addedNodes.forEach(under);
+	}
+	return out;
 }
 
 /* heading text as compared for repeats: case, spacing and a trailing colon don't count */
@@ -265,6 +631,20 @@ function notFound(spec) {
 	if (!spec || typeof spec !== 'object') return false;
 	const type = spec.action && typeof spec.action === 'object' ? spec.action.type : null;
 	return !type || type === 'firstchild';
+}
+
+/* What the tab's title starts with while the dashboard says something
+   needs attention: luci-app-vantage sets data-vt-alert on <html> ('warn'
+   or 'err', as the refresh dot reads it in vantage.css) and, since 1.1,
+   data-vt-alert-count, how many checks say so. "(2) " then, the form a
+   mail tab has made familiar, and in front, as a narrow tab cuts the
+   title's end; "(!) " where no count comes with the level (an older
+   dashboard), or what comes is not a number from 1 to 999. Signs and
+   digits only: nothing in it to translate. */
+function alertMark(level, count) {
+	if (level !== 'warn' && level !== 'err') return '';
+	const n = String(count == null ? '' : count), counted = /^[1-9]\d{0,2}$/.test(n);
+	return counted ? '(' + n + ') ' : '(!) ';
 }
 
 /* Does help text carry a warning? LuCI writes them as a paragraph that
@@ -399,20 +779,33 @@ function replaceTable(table, block) {
 }
 
 /* Memory: one bar. in use = total - available; cache (reclaimable) =
-   available - free; free = total - LuCI's "Used" (which is total - free). */
+   available - free; free = total - LuCI's "Used" (which is total - free).
+   A table without "Total Available" (Kwrt's luci-mod-status, #103) is read
+   its own way, below. */
 function enhanceMemory() {
 	statusSections(_('Memory')).forEach(section => {
 		const table = pendingTable(section);
 		if (!table) return;
 		const rows = barRows(table), get = l => (rows.find(r => r.label === l) || {}).pair;
 		const avail = get(_('Total Available')), used = get(_('Used')),
-		      buffered = get(_('Buffered')), cached = get(_('Cached')), swap = get(_('Swap free'));
+		      buffered = get(_('Buffered')), cached = get(_('Cached')),
+		      swapFree = get(_('Swap free')), swapUsed = get(_('Swap used'));
 		const total = (used || avail || {}).total;
 		if (!total || !used) return;
 
-		const free = Math.max(0, total - used.value);
-		let available = avail ? avail.value : free + (buffered ? buffered.value : 0) + (cached ? cached.value : 0);
-		available = Math.min(total, Math.max(available, free));
+		let free, available;
+		/* the row decides, not its value: LuCI shows "?" when it has none */
+		if (rows.some(r => r.label === _('Total Available'))) {
+			free = Math.max(0, total - used.value);
+			available = avail ? avail.value : free + (buffered ? buffered.value : 0) + (cached ? cached.value : 0);
+			available = Math.min(total, Math.max(available, free));
+		}
+		else {
+			/* Kwrt: "Used" is total - MemAvailable. MemFree isn't shown, so the
+			   cache stands for what is reclaimable and Free is an estimate. */
+			available = Math.min(total, Math.max(0, total - used.value));
+			free = Math.max(0, available - (cached ? cached.value : 0));
+		}
 		const inuse = total - available, reclaim = available - free;
 		const usedPct = pctOf(inuse, total);
 
@@ -436,14 +829,16 @@ function enhanceMemory() {
 			])
 		];
 
+		/* "Swap free" in LuCI's table, "Swap used" in Kwrt's */
+		const swap = swapFree ? { used: Math.max(0, swapFree.total - swapFree.value), total: swapFree.total }
+			: swapUsed ? { used: swapUsed.value, total: swapUsed.total } : null;
 		if (swap) {
-			const swapUsed = swap.total - swap.value;
 			children.push(E('div', { 'class': 'v-meter-rows v-meter-swap' }, E('div', { 'class': 'v-meter-row' }, [
 				E('span', { 'class': 'v-meter-label' }, [ _('Swap', 'vantage-theme') ]),
 				E('div', { 'class': 'v-meter-bar is-thin', 'role': 'img',
-				           'aria-label': '%s: %s / %s'.format(_('Swap', 'vantage-theme'), fmtBytes(swapUsed), fmtBytes(swap.total)) },
-					segment('v-seg-used', swapUsed, swap.total)),
-				E('span', { 'class': 'v-meter-val' }, [ E('b', {}, [ fmtBytes(swapUsed) ]), ' / ' + fmtBytes(swap.total) ])
+				           'aria-label': '%s: %s / %s'.format(_('Swap', 'vantage-theme'), fmtBytes(swap.used), fmtBytes(swap.total)) },
+					segment('v-seg-used', swap.used, swap.total)),
+				E('span', { 'class': 'v-meter-val' }, [ E('b', {}, [ fmtBytes(swap.used) ]), ' / ' + fmtBytes(swap.total) ])
 			])));
 		}
 
@@ -670,7 +1065,8 @@ function setupChannelAnalysis() {
 				Array.prototype.map.call(svg.querySelectorAll(':scope > g > text.v-ca-label'), t => {
 					if (t.hasAttribute('transform')) t.removeAttribute('transform');
 					const b = t.getBBox();
-					const dx = Math.min(0, right - (b.x + b.width));   /* keep it inside the plot */
+					/* keep it inside the plot; one wider than the plot keeps its beginning */
+					const dx = Math.max(Math.min(0, right - (b.x + b.width)), Math.min(0, 4 - b.x));
 					return { t, x: b.x + dx, dx, y: b.y, w: b.width, h: b.height };
 				}).filter(l => l.w > 0).sort((a, b) => a.y - b.y || a.x - b.x).forEach(l => {
 					let dy = 0;
@@ -744,8 +1140,9 @@ function setupNftFlow() {
 return baseclass.extend({
 	__init__() {
 		this.root = document.documentElement;
-		this.mqMobile = window.matchMedia('(max-width: 720px)');
-		this.mqNarrow = window.matchMedia('(max-width: 900px)');
+		/* the stylesheet's widths, which count in the Text size (text.js) */
+		this.mqMobile = window.vantageText.media('(max-width: 720px)');
+		this.mqNarrow = window.vantageText.media('(max-width: 900px)');
 		this.closeTimer = null;
 		this.openTimer = null;
 		this.entries = [];
@@ -760,7 +1157,9 @@ return baseclass.extend({
 		setupCharts();
 		setupNftFlow();
 		this.setupKeys();
+		this.watchAlert();
 		this.loadHost();
+		this.setupUpdate();
 
 		ui.menu.load().then(L.bind(this.render, this));
 	},
@@ -775,7 +1174,7 @@ return baseclass.extend({
 		/* Appearance opened before the menu came in lacks the network
 		   path's group (hasDashboard): add it now */
 		if (this.appear && this.hasDashboard() && !this.appear.querySelector('input[name="vt-backdrop"]')) {
-			this.appear.appendChild(this.backdropGroup());
+			this.dashboardGroups().forEach(g => this.appear.insertBefore(g, this.appearUnfocused));
 			this.syncAppearance();
 		}
 		this.dp = (L.env.dispatchpath || []).slice();
@@ -1119,7 +1518,9 @@ return baseclass.extend({
 		fly.setAttribute('role', 'region');
 		fly.setAttribute('aria-labelledby', 'vt-fly-title');
 
-		const x = Math.max(8, Math.min(btn.getBoundingClientRect().left - 8, window.innerWidth - 328));
+		/* kept inside the window: the dropdown is 20rem at its widest (vantage.css, .vt-flyout.is-switch) */
+		const rem = parseFloat(window.getComputedStyle(this.root).fontSize) || 16;
+		const x = Math.max(8, Math.min(btn.getBoundingClientRect().left - 8, window.innerWidth - 20 * rem - 8));
 		fly.style.setProperty('--x', x.toFixed(0) + 'px');
 		fly.classList.add('is-switch');
 		btn.setAttribute('aria-expanded', 'true');
@@ -1320,19 +1721,43 @@ return baseclass.extend({
 		if (this.palReturn && this.palReturn.focus) this.palReturn.focus();
 	},
 
+	/* what whoever answers PALETTE_EVENT has for the query: its entries as
+	   providedEntries leaves them, and whether anyone answered at all. Only
+	   what is handed over while the event is out counts. */
+	provided(query) {
+		const raw = [];
+		let asking = true, answered = false;
+		window.dispatchEvent(new CustomEvent(PALETTE_EVENT, { detail: { query, add: list => {
+			if (!asking || !Array.isArray(list)) return;
+			answered = true;
+			for (const p of list.slice(0, PROVIDED_SCAN - raw.length)) raw.push(p);
+		} } }));
+		asking = false;
+		let entries = [];
+		try { entries = providedEntries(raw); }
+		catch (e) { if (window.console) console.warn('vantage: palette entries', e); }
+		return { entries, answered };
+	},
+
 	filterPalette() {
 		const pal = this.pal;
 		const q = pal.input.value.trim();
 		const pool = this.entries.concat(this.actions());
+		const got = this.provided(q);
 		const found = q ? rankPalette(q, pool) : null;
 		const results = q ? found.slice(0, 40) : pool.map(e => ({ e, idx: [] }));
-		const rows = q ? results.map(r => ({ r, head: null, path: r.e.path })) : paletteLayout(results);
+		/* without a query a provider's entries come after the pages and
+		   actions, which stay where they are on every page */
+		const rows = q ? paletteSections(q, results, got.entries, _('Pages and actions'))
+			: paletteLayout(results.concat(got.entries.map(e => ({ e, idx: [] }))));
 
 		pal.list.textContent = '';
 		pal.items = [];
 		rows.forEach(({ r, head, path }, n) => {
 			if (head) pal.list.appendChild(E('li', { 'class': 'vt-pal-group', 'role': 'presentation' }, [ head ]));
-			const li = E('li', { 'class': 'vt-pal-item', 'role': 'option', 'id': 'vt-pal-opt-' + n, 'aria-selected': 'false' }, [
+			/* a provider's row has more to say beside its name than a page's:
+			   on a phone it goes under the name (vantage.css) */
+			const li = E('li', { 'class': r.e.kind ? 'vt-pal-item vt-pal-two' : 'vt-pal-item', 'role': 'option', 'id': 'vt-pal-opt-' + n, 'aria-selected': 'false' }, [
 				r.e.icon ? svg(r.e.icon, 18) : '',
 				highlight(r.e.title, r.idx),
 				path ? E('span', { 'class': 'vt-pal-path' }, [ path ]) : '',
@@ -1344,10 +1769,12 @@ return baseclass.extend({
 			pal.items.push({ li, e: r.e });
 		});
 
-		if (!results.length)
-			pal.list.appendChild(E('li', { 'class': 'vt-pal-empty', 'role': 'presentation' }, [ _('No matching pages') ]));
+		if (!rows.length)
+			pal.list.appendChild(E('li', { 'class': 'vt-pal-empty', 'role': 'presentation' }, [ got.answered ? _('Nothing found') : _('No matching pages') ]));
 
-		pal.count.textContent = q ? N_(found.length, '%d result', '%d results', 'vantage-theme').format(found.length) : '';
+		/* every page that matched, shown or not, and the provider's rows */
+		const total = q ? found.length + rows.length - results.length : 0;
+		pal.count.textContent = q ? N_(total, '%d result', '%d results', 'vantage-theme').format(total) : '';
 		this.setPaletteActive(0, true);
 	},
 
@@ -1377,7 +1804,7 @@ return baseclass.extend({
 			ev.preventDefault();
 			if (pal.items[pal.active]) this.runEntry(pal.items[pal.active].e);
 			break;
-		case 'Escape': ev.preventDefault(); this.closePalette(); break;
+		case 'Escape': ev.preventDefault(); ev.stopPropagation(); this.closePalette(); break;
 		case 'Tab': ev.preventDefault(); break;
 		}
 	},
@@ -1423,14 +1850,62 @@ return baseclass.extend({
 
 	/* -------------------------------------------------------- theme */
 
+	/* may this login save Appearance for every browser (header.ut): yes, relogin or no */
+	lookState() {
+		const v = this.root.getAttribute('data-vt-look-save');
+		return v === 'yes' || v === 'relogin' ? v : 'no';
+	},
+
+	/* one Appearance setting (LOOK), the value in force */
+	lookPref(name) {
+		const k = LOOK[name], mine = this.lookState() === 'yes' ? null : storageGet(k.own);
+		return lookValue(k.ok, [ (this.lookPending || {})[name], mine, this.root.getAttribute('data-vt-look-' + name), storageGet(k.before) ]);
+	},
+
+	/* Save one for every browser where this login may, else for this
+	   browser. Saves queue in order and only the latest pick of each is
+	   written; `apply` shows it at once and again when done. A save that
+	   fails leaves the pick shown on this page, with a note. */
+	setLook(name, value, apply) {
+		const k = LOOK[name];
+		const pending = this.lookPending || (this.lookPending = {});
+		const failed = this.lookFailed || (this.lookFailed = {});
+		if (k.ok.indexOf(value) < 0 || (pending[name] === value && !failed[name])) return;
+		if (this.lookState() !== 'yes') {
+			storageSet(k.own, value);
+			storageSet(k.before, value);
+			apply();
+			return;
+		}
+		const seqs = this.lookSeqs || (this.lookSeqs = {}), seq = seqs[name] = (seqs[name] || 0) + 1;
+		pending[name] = value;
+		delete failed[name];
+		apply();
+		const latest = () => seqs[name] === seq;
+		this.lookChain = (this.lookChain || Promise.resolve()).then(() => {
+			if (!latest()) return;
+			return lookWrite({ [name]: value })
+				.then(() => {
+					/* the router's value first, so other tabs never see a gap */
+					setLookAttr(this.root, name, value);
+					storageSet(LOOK_SYNC, JSON.stringify({ name: name, value: value, at: Date.now() }));
+					storageSet(k.before, value);
+					if (latest()) delete pending[name];
+				}, () => { if (latest()) failed[name] = true; });
+		}).then(apply);
+	},
+
+	/* a save that failed and wasn't done again: its pick stays shown, with a note */
+	lookFailing() {
+		return Object.keys(this.lookFailed || {}).length > 0;
+	},
+
 	themePref() {
-		const p = storageGet(THEME_KEY);
-		return (p === 'light' || p === 'dark') ? p : 'auto';
+		return this.lookPref('theme');
 	},
 
 	setTheme(pref) {
-		storageSet(THEME_KEY, pref === 'auto' ? null : pref);
-		this.applyTheme();
+		this.setLook('theme', pref, () => this.applyTheme());
 	},
 
 	applyTheme() {
@@ -1440,27 +1915,56 @@ return baseclass.extend({
 		this.root.setAttribute('data-darkmode', dark ? 'true' : 'false');
 		this.root.setAttribute('data-theme', pref);
 
+		/* the switch shows the pick (auto, sun, moon) and cycles: auto, the
+		   look the system doesn't have, the one it has, auto again, so the
+		   first click always changes the page; it saves as Appearance does */
+		const sys = sysDark ? 'dark' : 'light', other = sysDark ? 'light' : 'dark';
+		this.themeNext = pref === 'auto' ? other : pref === other ? sys : 'auto';
 		const btn = document.getElementById('vt-theme');
 		if (btn) {
+			const label = { auto: _('Follow system theme'), light: _('Use light theme'), dark: _('Use dark theme') }[this.themeNext];
 			btn.textContent = '';
-			btn.appendChild(svg(pref === 'auto' ? 'auto' : (pref === 'dark' ? 'moon' : 'sun'), 18));
+			btn.appendChild(svg(pref === 'auto' ? 'auto' : (dark ? 'moon' : 'sun'), 18));
+			btn.setAttribute('aria-label', label);
+			btn.setAttribute('title', label);
 		}
+		this.syncAppearance();
+	},
+
+	/* next to the logo: nothing unless set. In the rail when it is pinned
+	   open, else first in the top bar (vantage.css); text only */
+	brandPref() {
+		return this.lookPref('brand');
+	},
+
+	setBrandPref(pref) {
+		this.setLook('brand', pref, () => this.applyBrand());
+	},
+
+	applyBrand() {
+		const v = this.brandPref(), b = this.board;
+		const name = !b ? '' : v === 'hostname' ? (host.chipNames(b.hostname, '')[0] || '') : v === 'model' ? host.productName(b) : '';
+		[ 'vt-brand-name', 'vt-top-name' ].forEach(id => {
+			const el = document.getElementById(id);
+			if (!el) return;
+			if (el.textContent !== name) el.textContent = name;
+			el.title = name;
+			el.hidden = !name;
+		});
 		this.syncAppearance();
 	},
 
 	/* the login page's backdrop (login.js): grid packets unless set */
 	loginPref() {
-		const p = storageGet(LOGIN_KEY);
-		return (p === 'stars' || p === 'none') ? p : 'grid';
+		return this.lookPref('login');
 	},
 
 	loginNames() {
-		return { grid: _('Grid packets'), stars: _('Starfield'), none: _('None', 'vantage-theme') };
+		return { grid: _('Grid'), stars: _('Starfield'), none: _('None', 'vantage-theme') };
 	},
 
 	setLoginPref(pref) {
-		storageSet(LOGIN_KEY, pref === 'grid' ? null : pref);
-		this.syncAppearance();
+		this.setLook('login', pref, () => this.syncAppearance());
 	},
 
 	/* Vantage's dashboard, where this user may open it: its network path
@@ -1470,18 +1974,125 @@ return baseclass.extend({
 	},
 
 	backdropPref() {
-		const p = storageGet(BACKDROP_KEY);
-		return (p === 'stars' || p === 'none') ? p : 'grid';
+		return this.lookPref('backdrop');
 	},
 
 	setBackdropPref(pref) {
-		storageSet(BACKDROP_KEY, pref === 'grid' ? null : pref);
-		window.dispatchEvent(new CustomEvent(BACKDROP_EVENT));
+		this.setLook('backdrop', pref, () => this.applyBackdrop());
+	},
+
+	/* the dashboard reads the one in force from data-vt-backdrop */
+	applyBackdrop() {
+		const v = this.backdropPref();
+		if (this.root.getAttribute('data-vt-backdrop') !== v) {
+			this.root.setAttribute('data-vt-backdrop', v);
+			window.dispatchEvent(new CustomEvent(BACKDROP_EVENT));
+		}
+		this.syncAppearance();
+	},
+
+	powerPref() {
+		return this.lookPref('power');
+	},
+
+	setPowerPref(pref) {
+		this.setLook('power', pref, () => this.applyPower());
+	},
+
+	/* the dashboard reads the one in force from data-vt-power; the
+	   refresh dot stops with it (vantage.css) */
+	applyPower() {
+		const v = this.powerPref();
+		if (this.root.getAttribute('data-vt-power') !== v) {
+			this.root.setAttribute('data-vt-power', v);
+			window.dispatchEvent(new CustomEvent(POWER_EVENT));
+		}
+		this.syncAppearance();
+	},
+
+	unfocusedPref() {
+		return this.lookPref('unfocused');
+	},
+
+	setUnfocusedPref(pref) {
+		this.setLook('unfocused', pref, () => this.applyUnfocused());
+	},
+
+	/* the dashboard reads the one in force from data-vt-unfocused; the
+	   refresh dot follows it too (setupIndicators) */
+	applyUnfocused() {
+		const v = this.unfocusedPref();
+		if (this.root.getAttribute('data-vt-unfocused') !== v) {
+			this.root.setAttribute('data-vt-unfocused', v);
+			window.dispatchEvent(new CustomEvent(UNFOCUSED_EVENT));
+		}
+		this.syncAppearance();
+	},
+
+	unitsPref() {
+		return this.lookPref('units');
+	},
+
+	setUnitsPref(pref) {
+		this.setLook('units', pref, () => this.applyUnits());
+	},
+
+	/* the dashboard reads the one in force from data-vt-units (fmt) */
+	applyUnits() {
+		const v = this.unitsPref();
+		if (this.root.getAttribute('data-vt-units') !== v) {
+			this.root.setAttribute('data-vt-units', v);
+			window.dispatchEvent(new CustomEvent(UNITS_EVENT));
+		}
+		this.syncAppearance();
+	},
+
+	textPref() {
+		return this.lookPref('text');
+	},
+
+	setTextPref(pref) {
+		this.setLook('text', pref, () => this.applyText());
+	},
+
+	/* the stylesheet scales every length by data-vt-text; text.js then
+	   scales the window widths of the media conditions, and whatever lays
+	   itself out when the window changes does so again. That resize
+	   closes what hangs off the page; Appearance, where the pick is
+	   made, opens again under its button's new place with the focus
+	   where it was, so the sizes can be tried one after the other */
+	applyText() {
+		const v = this.textPref();
+		if (this.root.getAttribute('data-vt-text') !== v) {
+			const btn = this.appearBtn, at = document.activeElement;
+			this.root.setAttribute('data-vt-text', v);
+			window.vantageText.apply();
+			window.dispatchEvent(new Event('resize'));
+			if (btn && btn.isConnected && btn.getClientRects().length) this.openAppearance(btn, at);
+		}
+		this.syncAppearance();
+	},
+
+	ratesPref() {
+		return this.lookPref('rates');
+	},
+
+	setRatesPref(pref) {
+		this.setLook('rates', pref, () => this.applyRates());
+	},
+
+	/* the dashboard reads the one in force from data-vt-rates at each step
+	   of its lane: no event */
+	applyRates() {
+		const v = this.ratesPref();
+		if (this.root.getAttribute('data-vt-rates') !== v) this.root.setAttribute('data-vt-rates', v);
 		this.syncAppearance();
 	},
 
 	setupTheme() {
-		const btn = document.getElementById('vt-theme');
+		const toggle = document.getElementById('vt-theme');
+		if (toggle) toggle.addEventListener('click', () => { if (this.themeNext) this.setTheme(this.themeNext); });
+		const btn = document.getElementById('vt-look');
 		if (btn) {
 			btn.addEventListener('click', () => {
 				if (this.appearBtn) this.closeAppearance(false);
@@ -1495,14 +2106,64 @@ return baseclass.extend({
 		}
 		const mq = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)');
 		if (mq && mq.addEventListener) mq.addEventListener('change', () => { if (this.themePref() === 'auto') this.applyTheme(); });
+		/* a login that may save: this browser's private picks no longer count */
+		if (this.lookState() === 'yes') Object.keys(LOOK).forEach(n => storageSet(LOOK[n].own, null));
+		/* another tab of this browser changed one, or saved one on the router */
+		const keys = [ LOOK_SYNC ];
+		Object.keys(LOOK).forEach(n => keys.push(LOOK[n].own, LOOK[n].before));
 		window.addEventListener('storage', ev => {
-			if (ev.key === THEME_KEY) this.applyTheme();
-			else if (ev.key === LOGIN_KEY || ev.key === BACKDROP_KEY) this.syncAppearance();
+			/* the daily check, switched or answered in another tab */
+			if (ev.key === UPDATE_AUTO_KEY || ev.key === UPDATE_LAST_KEY) this.applyUpdate();
+			if (keys.indexOf(ev.key) < 0) return;
+			if (ev.key === LOOK_SYNC) {
+				let m = null;
+				try { m = JSON.parse(ev.newValue); } catch (e) {}
+				if (m && Object.prototype.hasOwnProperty.call(LOOK, m.name) && LOOK[m.name].ok.indexOf(m.value) >= 0) {
+					setLookAttr(this.root, m.name, m.value);
+					/* saved there: a pick that failed here is over */
+					if (this.lookPending) delete this.lookPending[m.name];
+					if (this.lookFailed) delete this.lookFailed[m.name];
+				}
+			}
+			this.applyTheme();
+			this.applyBackdrop();
+			this.applyPower();
+			this.applyUnfocused();
+			this.applyUnits();
+			this.applyRates();
+			this.applyText();
+			this.applyBrand();
+		});
+		/* the dashboard's own picker (Customize), saved as Appearance's */
+		window.addEventListener(LOOK_SET_EVENT, ev => {
+			if (ev.detail && LOOK.backdrop.ok.indexOf(ev.detail) >= 0) {
+				ev.preventDefault();
+				this.setBackdropPref(ev.detail);
+			}
+		});
+		/* Customize's Done, for a login that may save; for any other it
+		   stays in that browser, which the dashboard says */
+		window.addEventListener(VIEW_SAVE_EVENT, ev => {
+			const d = ev.detail, values = {};
+			if (this.lookState() !== 'yes' || !d || !d.values || typeof d.done !== 'function') return;
+			Object.keys(d.values).forEach(n => { if (viewValue(n, d.values[n])) values[n] = d.values[n]; });
+			if (!Object.keys(values).length) return;
+			ev.preventDefault();
+			this.lookChain = (this.lookChain || Promise.resolve()).then(() => lookWrite(values))
+				.then(() => d.done(true), () => d.done(false)).catch(() => {});
 		});
 		this.applyTheme();
+		this.applyBackdrop();
+		this.applyPower();
+		this.applyUnfocused();
+		this.applyUnits();
+		this.applyRates();
+		this.applyText();
+		this.applyBrand();
+		this.applyUpdate();
 	},
 
-	/* Appearance, under the colour-theme button: the colour theme, the
+	/* Appearance, under the gear button: the colour theme, the
 	   login background and, with the dashboard, the network path's
 	   background, each a native radio group (the arrow keys move
 	   within it) drawn as segments. Choices apply at once and stay open;
@@ -1510,20 +2171,65 @@ return baseclass.extend({
 	   scrolling the page close it. */
 	/* one of Appearance's radio groups */
 	appearGroup(name, legend, opts, set) {
+		const look = { 'vt-colour': 'theme', 'vt-text': 'text', 'vt-logo-name': 'brand', 'vt-login': 'login', 'vt-backdrop': 'backdrop', 'vt-units': 'units', 'vt-rates': 'rates', 'vt-power': 'power', 'vt-unfocused': 'unfocused' }[name];
 		return E('fieldset', { 'class': 'vt-appear-set' }, [
 			E('legend', {}, [ legend ]),
 			E('div', { 'class': 'vt-appear-track' }, opts.map(o => {
 				const input = E('input', { 'type': 'radio', 'name': name, 'value': o[0] });
 				input.addEventListener('change', () => { if (input.checked) set(o[0]); });
-				return E('label', { 'class': 'vt-appear-opt' }, [ input ].concat(o[2] ? [ svg(o[2], 16) ] : [], [ E('span', {}, [ o[1] ]) ]));
+				/* the checked option fires no change: after a failed save, this is the retry */
+				input.addEventListener('click', () => { if (input.checked && (this.lookFailed || {})[look]) set(o[0]); });
+				/* data-text: the label's bold width kept (vantage.css), so
+				   a pick changes no column */
+				return E('label', { 'class': 'vt-appear-opt' }, [ input ].concat(o[2] ? [ svg(o[2], 16) ] : [], [ E('span', { 'data-text': o[1] }, [ o[1] ]) ]));
 			}))
 		]);
+	},
+
+	/* Text size, with a line under it where the window holds the size down */
+	textGroup() {
+		const set = this.appearGroup('vt-text', _('Text size'), [ [ '100', '1×' ], [ '125', '1.25×' ], [ '150', '1.5×' ], [ '200', '2×' ] ], v => this.setTextPref(v));
+		set.setAttribute('aria-describedby', 'vt-text-help');
+		/* the browser's own text size, to compare with (vantage.css) */
+		this.textProbe = set.appendChild(E('span', { 'class': 'vt-text-probe', 'aria-hidden': 'true' }));
+		this.textNote = set.appendChild(E('p', { 'class': 'vt-appear-note', 'id': 'vt-text-help', 'hidden': 'hidden' }));
+		return set;
+	},
+
+	/* A narrow window holds the size down so the page keeps the width its
+	   layout needs (vantage.css, html): the line says what the pick
+	   comes to there, in tenths, rounded down */
+	syncTextNote() {
+		if (!this.textNote) return;
+		const base = parseFloat(window.getComputedStyle(this.textProbe).fontSize), now = parseFloat(window.getComputedStyle(this.root).fontSize);
+		const held = base > 0 && now > 0 && now < base * this.textPref() / 100 - 0.05;
+		const note = held ? _('This window is too narrow for more than %s×.').format(String(Math.floor(now / base * 10) / 10)) : '';
+		if (this.textNote.textContent !== note) this.textNote.textContent = note;
+		this.textNote.hidden = !note;
 	},
 
 	/* the network path's group, once the menu says the dashboard is here */
 	backdropGroup() {
 		const n = this.loginNames();
 		return this.appearGroup('vt-backdrop', _('Network path background'), [ [ 'grid', n.grid ], [ 'stars', n.stars ], [ 'none', n.none ] ], v => this.setBackdropPref(v));
+	},
+
+	/* the dashboard's groups: its network path's background, its traffic's
+	   unit, how often it rates clients, and the low-power mode */
+	dashboardGroups() {
+		return [ this.backdropGroup(),
+			this.appearGroup('vt-units', _('Speed units'), [ [ 'bits', _('Bits/s') ], [ 'bytes', _('Bytes/s') ] ], v => this.setUnitsPref(v)),
+			this.ratesGroup(),
+			this.appearGroup('vt-power', _('Low-power router'), [ [ 'normal', _('Off') ], [ 'low', _('On') ] ], v => this.setPowerPref(v)) ];
+	},
+
+	/* Client rates, with what goes faster in a line under it */
+	ratesGroup() {
+		const set = this.appearGroup('vt-rates', _('Client rates'), [ [ '5', _('Every 5 s') ], [ '2', _('Every 2 s') ] ], v => this.setRatesPref(v));
+		set.setAttribute('aria-describedby', 'vt-rates-help');
+		set.appendChild(E('p', { 'class': 'vt-appear-note', 'id': 'vt-rates-help' }, [
+			_('Every 2 s for this router\'s Wi-Fi clients and hosts alone on a port; per-device traffic reads every 2 s where it can. Other rates as often as their source reads them. Low-power router turns it off.') ]));
+		return set;
 	},
 
 	appearanceEl() {
@@ -1534,13 +2240,25 @@ return baseclass.extend({
 			group('vt-colour', _('Colour theme'), [
 				[ 'auto', _('Auto', 'vantage-theme'), 'auto' ], [ 'light', _('Light', 'vantage-theme'), 'sun' ], [ 'dark', _('Dark', 'vantage-theme'), 'moon' ]
 			], v => this.setTheme(v)),
+			this.textGroup(),
+			group('vt-logo-name', _('Next to the logo'), [
+				[ 'none', _('Logo only') ], [ 'hostname', _('Hostname') ], [ 'model', _('Model') ]
+			], v => this.setBrandPref(v)),
 			group('vt-login', _('Login background'), [ [ 'grid', login.grid ], [ 'stars', login.stars ], [ 'none', login.none ] ], v => this.setLoginPref(v))
-		].concat(this.hasDashboard() ? [ this.backdropGroup() ] : []));
+		].concat(this.hasDashboard() ? this.dashboardGroups() : [], [
+			(this.appearUnfocused = group('vt-unfocused', _('Motion when not in focus'), [ [ 'still', _('Off') ], [ 'moving', _('On') ] ], v => this.setUnfocusedPref(v))),
+			/* where the picks are kept, when not for every browser (syncAppearance) */
+			(this.appearNote = E('p', { 'class': 'vt-appear-note', 'role': 'status', 'hidden': 'hidden' })),
+			this.updateGroup(),
+			this.versionEl()
+		]));
 		box.addEventListener('keydown', ev => {
 			if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); this.closeAppearance(true); }
 			else if (ev.key === 'Tab') {
 				const sets = box.querySelectorAll('fieldset');
-				const edge = ev.shiftKey ? sets[0] : sets[sets.length - 1];
+				/* forward, the panel ends at the update check's link when it has one */
+				const last = Array.prototype.slice.call(box.querySelectorAll('.vt-appear-ver button, .vt-appear-ver a[href]')).pop();
+				const edge = ev.shiftKey ? sets[0] : (last || sets[sets.length - 1]);
 				if (edge.contains(ev.target)) { ev.preventDefault(); this.closeAppearance(true); }
 			}
 		});
@@ -1557,13 +2275,164 @@ return baseclass.extend({
 		return (this.appear = box);
 	},
 
-	syncAppearance() {
-		if (!this.appear) return;
-		const now = { 'vt-colour': this.themePref(), 'vt-login': this.loginPref(), 'vt-backdrop': this.backdropPref() };
-		Array.prototype.forEach.call(this.appear.querySelectorAll('input[type="radio"]'), r => { r.checked = (now[r.name] === r.value); });
+	/* "Vantage 1.0.16 · Check for updates", and what the check found */
+	versionEl() {
+		const btn = E('button', { 'type': 'button', 'class': 'vt-appear-check' }, [ _('Check for updates') ]);
+		const out = E('span', { 'class': 'vt-appear-update', 'role': 'status', 'hidden': 'hidden' });
+		btn.addEventListener('click', () => this.checkUpdates(btn, out));
+		this.updateOut = out;
+		this.applyUpdate();
+		return E('p', { 'class': 'vt-appear-ver' }, [ E('span', { 'class': 'vt-appear-num' }, [ 'Vantage ' + VERSION ]), ' · ', btn, out ]);
 	},
 
-	openAppearance(btn) {
+	releaseLink(label) {
+		return E('a', { 'href': 'https://github.com/anothaDev/luci-theme-vantage/releases/latest', 'target': '_blank', 'rel': 'noopener noreferrer' }, [ label ]);
+	},
+
+	/* "Version 1.0.17 is available. What's new" */
+	tellNewer(out, latest) {
+		out.textContent = '';
+		out.appendChild(document.createTextNode(_('Version %s is available.').format(latest) + ' '));
+		out.appendChild(this.releaseLink(_('What\'s new')));
+		out.hidden = false;
+	},
+
+	/* The theme's version in the list: the one place that asks, for the
+	   manual check and the daily one. With the daily check on, the try
+	   is kept before the answer comes (a reload or another tab asks
+	   nothing more that day, and a try that fails still counts, with what
+	   was known before), then what the list had. */
+	askLatest(daily) {
+		const at = Date.now(), mem = updateMemory(storageGet(UPDATE_LAST_KEY));
+		const keep = latest => { if (this.updatePref() === 'on') storageSet(UPDATE_LAST_KEY, JSON.stringify({ at: at, latest: latest })); };
+		keep(mem ? mem.latest : null);
+		/* the daily check asks only once its try is kept: where the
+		   browser's storage takes no more, every page would ask again */
+		const kept = updateMemory(storageGet(UPDATE_LAST_KEY));
+		if (daily && !(kept && kept.at === at)) return Promise.reject(new Error('try not kept'));
+		const ctl = window.AbortController ? new AbortController() : null;
+		const timer = ctl ? setTimeout(() => ctl.abort(), 10000) : 0;
+		return fetch(UPDATE_INDEX, { cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer', signal: ctl ? ctl.signal : undefined })
+			.then(r => {
+				const size = r.headers && r.headers.get ? +r.headers.get('content-length') : 0;
+				return r.ok && !(size > UPDATE_MAX) ? listText(r) : Promise.reject(new Error(r.ok ? 'too large' : 'HTTP ' + r.status));
+			})
+			.then(text => {
+				clearTimeout(timer);
+				const latest = listedVersion(String(text).slice(0, UPDATE_MAX));
+				if (!latest) throw new Error('no version');
+				keep(latest);
+				this.applyUpdate();
+				return latest;
+			}, e => { clearTimeout(timer); throw e; });
+	},
+
+	checkUpdates(btn, out) {
+		/* aria-disabled, not disabled: a disabled button drops the focus,
+		   and with it the panel's keys */
+		if (btn.getAttribute('aria-disabled') === 'true') return;
+		btn.setAttribute('aria-disabled', 'true');
+		out.textContent = _('Checking…');
+		out.hidden = false;
+		this.askLatest()
+			.then(latest => {
+				if (newerVersion(versionParts(latest), versionParts(VERSION))) this.tellNewer(out, latest);
+				else out.textContent = _('Up to date');
+			})
+			/* offline, or a router whose pages forbid the request (a
+			   Content-Security-Policy): the release page still opens */
+			.catch(e => {
+				if (window.console) console.warn('vantage: update check', e);
+				out.textContent = _('Could not check for updates.') + ' ';
+				out.appendChild(this.releaseLink(_('See the latest release')));
+			})
+			/* shown again: a notice that went meanwhile hid the line (applyUpdate) */
+			.then(() => { out.hidden = false; btn.removeAttribute('aria-disabled'); });
+	},
+
+	/* ------------------------------------------------ the daily check */
+
+	updatePref() {
+		return storageGet(UPDATE_AUTO_KEY) === 'on' ? 'on' : 'off';
+	},
+
+	/* This browser's alone, so not through setLook: nothing of it is
+	   saved on the router. Switched off, what it learned goes too; on,
+	   the first check comes with the next page. */
+	setUpdatePref(pref) {
+		storageSet(UPDATE_AUTO_KEY, pref === 'on' ? 'on' : null);
+		if (pref !== 'on') storageSet(UPDATE_LAST_KEY, null);
+		this.applyUpdate();
+	},
+
+	/* its group, with what it costs in a line under it */
+	updateGroup() {
+		const set = this.appearGroup('vt-update', _('Daily update check'), [ [ 'off', _('Off') ], [ 'on', _('On') ] ], v => this.setUpdatePref(v));
+		set.setAttribute('aria-describedby', 'vt-update-help');
+		set.appendChild(E('p', { 'class': 'vt-appear-note', 'id': 'vt-update-help' }, [
+			_('Once a day this browser reads the project\'s package list on GitHub Pages, which shows GitHub this computer\'s IP address and the address this page was opened at. For this browser only.') ]));
+		return set;
+	},
+
+	/* A newer version the daily check knows of: a dot on the gear, said
+	   in its label, and under Appearance the line the manual check
+	   shows. Gone once this version is that one or a later one, or the
+	   check is switched off. */
+	applyUpdate() {
+		const latest = this.updatePref() === 'on' ? newerKnown(updateMemory(storageGet(UPDATE_LAST_KEY)), VERSION) : null;
+		const btn = document.getElementById('vt-look'), out = this.updateOut;
+		if (btn) {
+			const name = _('Appearance', 'vantage-theme');
+			const label = latest ? '%s: %s'.format(name, _('Version %s is available.').format(latest)) : name;
+			btn.toggleAttribute('data-vt-update', !!latest);
+			if (btn.getAttribute('aria-label') !== label) {
+				btn.setAttribute('aria-label', label);
+				btn.setAttribute('title', label);
+			}
+		}
+		if (out && latest !== (this.updateTold || null)) {
+			if (latest) this.tellNewer(out, latest);
+			else { out.textContent = ''; out.hidden = true; }
+			this.updateTold = latest;
+		}
+		this.syncAppearance();
+	},
+
+	/* Once this page is idle, so it waits for nothing: never from a tab
+	   out of view or a page without a login (the login page does not
+	   load this script either), and not within UPDATE_EVERY of the last
+	   try, whichever page or tab of this browser made it. A check that
+	   fails says nothing. A page left open for days, or loaded in a tab
+	   out of view, checks when its tab comes into view. */
+	setupUpdate() {
+		if (document.addEventListener) document.addEventListener('visibilitychange', () => this.dailyCheck());
+		if (this.updatePref() !== 'on') return;
+		if (window.requestIdleCallback) window.requestIdleCallback(() => this.dailyCheck());
+		else setTimeout(() => this.dailyCheck(), 2000);
+	},
+
+	dailyCheck() {
+		if (this.updatePref() !== 'on' || document.visibilityState !== 'visible' || !document.body.classList.contains('vt-auth')) return;
+		if (updateDue(updateMemory(storageGet(UPDATE_LAST_KEY)), Date.now())) this.askLatest(true).catch(() => {});
+	},
+
+	syncAppearance() {
+		if (!this.appear) return;
+		const now = { 'vt-colour': this.themePref(), 'vt-text': this.textPref(), 'vt-logo-name': this.brandPref(), 'vt-login': this.loginPref(), 'vt-backdrop': this.backdropPref(), 'vt-units': this.unitsPref(), 'vt-rates': this.ratesPref(), 'vt-power': this.powerPref(), 'vt-unfocused': this.unfocusedPref(), 'vt-update': this.updatePref() };
+		Array.prototype.forEach.call(this.appear.querySelectorAll('input[type="radio"]'), r => { r.checked = (now[r.name] === r.value); });
+		this.syncTextNote();
+		const state = this.lookState();
+		const note = state === 'relogin' ? _('Log in again to save Appearance for every browser.')
+			: state !== 'yes' ? _('Saved in this browser only.')
+			: this.lookFailing() ? _('Could not save this for every browser. Try again.') : '';
+		if (this.appearNote) {
+			if (this.appearNote.textContent !== note) this.appearNote.textContent = note;
+			this.appearNote.hidden = !note;
+		}
+	},
+
+	/* `back`: what had the focus before a Text size pick closed the panel (applyText) */
+	openAppearance(btn, back) {
 		this.closeActMenu(false);
 		this.closeHelp(false);
 		const box = this.appearanceEl();
@@ -1581,7 +2450,11 @@ return baseclass.extend({
 		btn.setAttribute('aria-controls', 'vt-appearance');
 		btn.setAttribute('aria-expanded', 'true');
 		this.appearBtn = btn;
-		const on = box.querySelector('input:checked');
+		/* on the first group's pick; opened again, where the reader was:
+		   another group's control if one had the focus, else the picked
+		   size, so the next arrow key is Text size's and not Colour theme's */
+		const on = back && back.name !== 'vt-text' && box.contains(back) ? back
+			: box.querySelector(back ? 'input[name="vt-text"]:checked' : 'input:checked');
 		if (on) on.focus();
 	},
 
@@ -1602,7 +2475,9 @@ return baseclass.extend({
 			if (!board || !board.hostname) return;
 			const product = host.productName(board);
 			this.hostname = board.hostname;
+			this.board = board;
 			this.updateTitle();
+			this.applyBrand();
 			if (!chip) return;
 			chip.textContent = '';
 			/* device strings go in as text nodes (E() would parse a string as HTML) */
@@ -1617,9 +2492,25 @@ return baseclass.extend({
 		});
 	},
 
+	/* "Page · hostname", with alertMark in front while the dashboard
+	   reports a problem, so a tab left in the background shows it. The
+	   one place that writes the title: the level is read from <html> each
+	   time, so whichever comes last (the menu, the hostname, the
+	   dashboard's word) finds the rest. */
 	updateTitle() {
 		const parts = [ this.pageTitle, this.hostname ].filter(Boolean);
-		if (parts.length) document.title = parts.join(' · ');
+		if (!parts.length) return;
+		const title = alertMark(this.root.getAttribute('data-vt-alert'), this.root.getAttribute('data-vt-alert-count')) + parts.join(' · ');
+		if (document.title !== title) document.title = title;
+	},
+
+	/* The dashboard sets its level again at every poll: the title is
+	   written only when it changes (updateTitle). Any other page, or no
+	   dashboard, sets nothing and the title stays as it was; leaving the
+	   dashboard loads a new page, which starts without the mark. */
+	watchAlert() {
+		if (!window.MutationObserver) return;
+		new window.MutationObserver(() => this.updateTitle()).observe(this.root, { attributes: true, attributeFilter: [ 'data-vt-alert', 'data-vt-alert-count' ] });
 	},
 
 	/* -------------------------------------------------- indicators */
@@ -1652,6 +2543,87 @@ return baseclass.extend({
 		};
 		new MutationObserver(decorate).observe(box, { childList: true, subtree: true, characterData: true });
 		decorate();
+		/* another window has the focus: the refresh dot's pulse stops
+		   (vantage.css), as a moving part keeps the browser drawing;
+		   not with Motion when not in focus on */
+		const root = document.documentElement;
+		const focus = () => root.toggleAttribute('data-vt-blur', !document.hasFocus() && root.getAttribute('data-vt-unfocused') !== 'moving');
+		window.addEventListener('blur', focus);
+		window.addEventListener('focus', focus);
+		window.addEventListener(UNFOCUSED_EVENT, focus);
+		focus();
+		this.setupMotionClock(box);
+	},
+
+	/* ------------------------------------------------- motion clock */
+
+	/* the dot's pulse (vt-live, vt-live-soft; vantage.css) paused as it
+	   starts and stepped from here; one CSS takes away (blur, Low-power
+	   router, the poll stopped) goes idle and is dropped */
+	setupMotionClock(box) {
+		const c = this.clock = { anims: [], raf: 0, timer: 0, last: 0, appAt: 0, watchdog: 0 };
+		box.addEventListener('animationstart', ev => {
+			if (!/^vt-live/.test(ev.animationName || '') || typeof ev.target.getAnimations !== 'function') return;
+			ev.target.getAnimations({ subtree: true }).forEach(a => {
+				if (!a.effect || !/^vt-live/.test(a.animationName || '') || a.playState !== 'running' || c.anims.some(x => x.a === a)) return;
+				a.pause();
+				const tm = a.effect.getTiming();
+				c.anims.push({ a, dur: typeof tm.duration === 'number' && tm.duration > 0 ? tm.duration : 0, at: 0 });
+			});
+			this.kickMotion();
+		});
+		/* one CSS took away (blur, Low-power router, the poll stopped, the
+		   dot's state changed) or ended (reduced motion switched on: it
+		   turns finite, and a paused one stays "paused") is dropped on its
+		   event, the animation the event is for and any other cancelled
+		   one; at the next step (stepPulses) when that comes first */
+		const isFor = (a, ev) => !!a.effect && a.effect.target === ev.target && (a.effect.pseudoElement || '') === (ev.pseudoElement || '') && a.animationName === ev.animationName;
+		const drop = ev => { if (/^vt-live/.test(ev.animationName || '')) c.anims = c.anims.filter(x => !isFor(x.a, ev) && x.a.playState !== 'idle'); };
+		box.addEventListener('animationcancel', drop);
+		box.addEventListener('animationend', drop);
+		/* the dashboard's clock: its frames are this page's */
+		window.addEventListener(MOTION_EVENT, ev => {
+			c.appAt = performance.now();
+			if (c.timer) { window.clearTimeout(c.timer); c.timer = 0; }
+			if (c.raf) { window.cancelAnimationFrame(c.raf); c.raf = 0; }
+			this.stepPulses(ev.detail && +ev.detail.dt || 0);
+			/* and when they stop, this page's own again */
+			if (c.watchdog) window.clearTimeout(c.watchdog);
+			c.watchdog = window.setTimeout(() => { c.watchdog = 0; c.appAt = 0; c.last = 0; this.kickMotion(); }, 4 * MOTION_MS);
+		});
+	},
+
+	stepPulses(dt) {
+		const c = this.clock;
+		/* one CSS cancelled since the last step is dropped, not stepped: a
+		   time written to a cancelled animation brings it back, paused,
+		   with nothing left to stop it (its animationcancel comes after).
+		   Asking brings the style up to date once a step, the first time */
+		c.anims = c.anims.filter(x => x.a.playState !== 'idle');
+		/* the time is kept here, never read back: reading a CSS animation's
+		   currentTime makes the browser bring the style up to date first */
+		c.anims.forEach(x => {
+			let t = x.at + dt;
+			if (x.dur > 0 && t >= x.dur) t -= Math.floor(t / x.dur) * x.dur;
+			x.at = t;
+			x.a.currentTime = t;
+		});
+	},
+
+	kickMotion() {
+		const c = this.clock;
+		if (!c || c.raf || c.timer || c.appAt || !c.anims.length) return;
+		c.last = 0;
+		c.raf = window.requestAnimationFrame(t => this.tickMotion(t));
+	},
+
+	tickMotion(t) {
+		const c = this.clock;
+		c.raf = 0;
+		if (!c.anims.length || c.appAt) { c.last = 0; return; }
+		this.stepPulses(c.last ? Math.min(t - c.last, 4 * MOTION_MS) : 0);
+		c.last = t;
+		c.timer = window.setTimeout(() => { c.timer = 0; if (!c.raf) c.raf = window.requestAnimationFrame(t => this.tickMotion(t)); }, MOTION_MS - 12);
 	},
 
 	/* ------------------------------------------ technical numerals */
@@ -1661,23 +2633,59 @@ return baseclass.extend({
 		if (!main || !window.MutationObserver) return;
 		/* the dashboard app sets its own numerals */
 		if (document.body.getAttribute('data-page') === 'admin-dashboard') return;
-		let queued = false;
+		let queued = false, changed = false;
+		const moved = new Set();
 		const skip = 'input,select,textarea,button,.btn,.cbi-button,.cbi-dropdown,img,.ifacebadge,.zonebadge,.cbi-progressbar,table,.table';
+		/* columns of numbers and addresses under a translated title (#111) */
+		const lang = document.documentElement.lang, nowrap = nowrapTitles(_, lang);
+		/* a table in a scroller of its own (#206): looked at when it comes,
+		   and again when the window's size may have changed what scrolls */
+		const own = (again, tables) => (tables || main.querySelectorAll('table, .table')).forEach(t => {
+			if (t._vtOwn !== undefined && !again) return;
+			t._vtOwn = ownScroller(t, main, el => window.getComputedStyle(el));
+			t.classList.toggle('vt-own-scroll', t._vtOwn);
+		});
+		let sized = false;
+		window.addEventListener('resize', () => {
+			if (sized) return;
+			sized = true;
+			window.requestAnimationFrame(() => { sized = false; own(true); });
+		});
 		const scan = () => {
 			queued = false;
+			own(false);
 			main.querySelectorAll('td, .td, .ifacebox-body > span > span').forEach(cell => {
 				if (cell.closest('.vt-app')) return;
+				if (nowrap.size && cell._vtNowrap === undefined) {
+					cell._vtNowrap = !cell.classList.contains('cbi-value-field') && nowrap.has(titleKey(cell.getAttribute('data-title'), lang));
+					if (cell._vtNowrap) cell.classList.add('vt-nowrap');
+				}
 				const text = cell.textContent;
 				if (cell._vtText === text) return;
 				cell._vtText = text;
 				cell.classList.toggle('vt-num', !cell.querySelector(skip) && technical(text));
 			});
 		};
-		new MutationObserver(() => {
-			if (queued) return;
+		/* A table that was moved, or sits under a box that may scroll now,
+		   is asked again where its header sticks, and that is all a batch
+		   of class and style changes gets: a box an app animates changes
+		   its style at every frame, and the cells are read only when
+		   something came, went or changed its text. The scan's own marks
+		   are class changes too: one on a cell names no table and asks
+		   for nothing */
+		const step = () => {
+			own(true, moved);
+			moved.clear();
+			if (changed) { changed = false; scan(); }
+			else queued = false;
+		};
+		new MutationObserver(records => {
+			staleTables(records).forEach(t => moved.add(t));
+			if (records.some(r => r.type !== 'attributes')) changed = true;
+			if (queued || !(moved.size || changed)) return;
 			queued = true;
-			window.requestAnimationFrame(scan);
-		}).observe(main, { childList: true, subtree: true, characterData: true });
+			window.requestAnimationFrame(step);
+		}).observe(main, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: [ 'class', 'style' ] });
 		scan();
 	},
 
@@ -1713,8 +2721,11 @@ return baseclass.extend({
 		this.formsQueued = false;
 		this.helpSeq = 0;
 		this.helpSizes = window.ResizeObserver ? new ResizeObserver(entries => this.fitHelps(entries.map(e => e.target))) : null;
+		/* not for the dashboard's own redraws (each poll): it holds no
+		   LuCI form; a modal opened over it sits outside it */
+		const inApp = r => r.target.nodeType === 1 && !!r.target.closest('.vt-app');
 		if (window.MutationObserver)
-			new MutationObserver(() => this.queueForms()).observe(document.body, { childList: true, subtree: true });
+			new MutationObserver(records => { if (!records.every(inApp)) this.queueForms(); }).observe(document.body, { childList: true, subtree: true });
 		this.decorateForms();
 	},
 
@@ -1728,6 +2739,9 @@ return baseclass.extend({
 	},
 
 	decorateForms() {
+		/* a view that rewrote a description took its (i) with it: the box
+		   that button opened has nothing to belong to */
+		if (this.helpBtn && !this.helpBtn.isConnected) this.closeHelp(false, true);
 		document.querySelectorAll('.cbi-value > .cbi-value-title + .cbi-value-field > .cbi-value-description:not(.vt-help-text)')
 			.forEach(desc => this.addFieldHelp(desc));
 		document.querySelectorAll(':is(.cbi-map-descr, .cbi-section-descr):not(:has(> .vt-help))')
@@ -1945,8 +2959,12 @@ return baseclass.extend({
 	   with one of those never folds.
 	   Field help: the button sits in the label column, after the field,
 	   because LuCI's label click handler finds the widget through
-	   nextElementSibling. */
+	   nextElementSibling. A description that holds a control or one of
+	   LuCI's widgets (HELP_NOT) is part of the form, not help (an app's
+	   "Check update" buttons, #184): it stays as it is, an intro too. One
+	   that is folded already is not looked at again. */
 	addFieldHelp(desc) {
+		if (desc.querySelector(HELP_NOT)) return;
 		const row = desc.parentNode.parentNode;
 		const title = row.querySelector(':scope > .cbi-value-title');
 		row.appendChild(this.helpToggle(desc, row, _('Show full help: %s').format(title.textContent.trim())));
@@ -1959,7 +2977,15 @@ return baseclass.extend({
 	   the next pass adds the button again. The folded line opens the box on
 	   a click too, a bigger target on touch than the icon. */
 	addIntroHelp(desc) {
-		if (desc.closest('.vt-app') || !desc.textContent.trim()) return;
+		if (desc.closest('.vt-app')) return;
+		/* nothing to fold: no text, or a control in it (HELP_NOT). Where a
+		   view rewrote an intro that was folded, the fold's marks go with
+		   the button it lost */
+		if (!desc.textContent.trim() || desc.querySelector(HELP_NOT)) {
+			desc.removeAttribute('data-v-help');
+			desc.removeAttribute('data-v-end');
+			return;
+		}
 		desc.insertBefore(this.helpToggle(desc, desc, _('Show full description')), desc.firstChild);
 		if (desc._vtIntroClick) return;
 		desc._vtIntroClick = true;
@@ -2035,7 +3061,7 @@ return baseclass.extend({
 			}
 			if (!fold) {
 				desc.removeAttribute('data-v-end');
-				if (this.helpBtn === h.btn) this.closeHelp(false);
+				if (this.helpBtn === h.btn) this.closeHelp(false, true);
 				continue;
 			}
 			desc.setAttribute('data-v-end', cut === null ? 'fade' : 'cut');
@@ -2079,8 +3105,8 @@ return baseclass.extend({
 		/* a click on an intro's folded line toggles the box itself */
 		document.addEventListener('pointerdown', ev => {
 			if (!this.helpBtn || pop.contains(ev.target) || this.helpBtn.contains(ev.target)) return;
-			const intro = this.helpBtn.parentNode;
-			if (intro.matches('.cbi-map-descr, .cbi-section-descr') && intro.contains(ev.target)) return;
+			const intro = this.helpBtn.parentNode;      // none once a view removed the button
+			if (intro && intro.matches('.cbi-map-descr, .cbi-section-descr') && intro.contains(ev.target)) return;
 			this.closeHelp(false);
 		}, true);
 		window.addEventListener('resize', () => this.closeHelp(false));
@@ -2089,10 +3115,13 @@ return baseclass.extend({
 		return (this.helpPop = pop);
 	},
 
+	/* the box is placed by its button: none for a button that went or
+	   stopped showing while the hover waited (a view took it away, its
+	   text fits a line now, its row is hidden) */
 	hoverHelp(btn, desc) {
 		if (this.helpPinned) return;
 		window.clearTimeout(this.helpTimer);
-		this.helpTimer = window.setTimeout(() => this.openHelp(btn, desc, false, false), this.helpBtn ? 0 : 120);
+		this.helpTimer = window.setTimeout(() => { if (btn.getClientRects().length) this.openHelp(btn, desc, false, false); }, this.helpBtn ? 0 : 120);
 	},
 
 	leaveHelp() {
@@ -2148,8 +3177,12 @@ return baseclass.extend({
 		enter();
 	},
 
-	closeHelp(refocus) {
-		window.clearTimeout(this.helpTimer);
+	/* keepHover: the theme closes the box itself (its button went, or its
+	   text fits a line again). The hover and the leave share one timer,
+	   and a hover that has just started on another button is not the
+	   closed box's to drop */
+	closeHelp(refocus, keepHover) {
+		if (!keepHover) window.clearTimeout(this.helpTimer);
 		const btn = this.helpBtn;
 		if (!btn) return;
 		this.helpBtn = null;

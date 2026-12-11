@@ -21,7 +21,12 @@
    parts are exported for tests. */
 
 var STYLES = [ 'grid', 'stars', 'none' ];
-var GRID = 18, DOT = 1;     /* app.css .vt-hero::before: 18 px tiles, a dot at 1 px */
+/* app.css .vt-hero::before: tiles of 18 units, a dot at 1. The scene
+   counts in the stylesheet's units (opts.unit says how many pixels one
+   takes: the dashboard's layout.unit): the measurements are divided by
+   it and the canvas draws that much larger, so the lattice stays on the
+   stylesheet's dots at any text size */
+var GRID = 18, DOT = 1;
 
 function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
 
@@ -230,18 +235,27 @@ function starfield(env) {
 /* ---------------------------------------------------------- the canvas */
 
 /* host: the tile (the canvas covers its padding box, as the dot grid);
-   band: the element whose height it draws over; style: one of STYLES */
-function mount(host, band, style) {
+   band: the element whose height it draws over; style: one of STYLES.
+   opts.external: no frame loop of its own; the caller's clock asks for
+   each frame with frame(t) and takes the rate from period(), so the
+   backdrop, the flow dots and the pulses share one frame (overview.js
+   tickMotion). opts.unfocused: asked whether it goes on moving while
+   another window has the focus. opts.unit: the pixels a unit of the
+   stylesheet takes (one, without it) */
+function mount(host, band, style, opts) {
+	var external = !!(opts && opts.external), live = false;
+	var unfocused = opts && typeof opts.unfocused === 'function' ? opts.unfocused : function() { return false; };
+	var unitPx = opts && typeof opts.unit === 'function' ? opts.unit : function() { return 1; };
 	var cv = document.createElement('canvas'), ctx = cv.getContext && cv.getContext('2d');
 	var env = { w: 0, h: 0, box: { t: 0, b: 0 }, origin: { x: 0, y: 0 }, count: 2, speed: packetSpeed(0), share: 0.7, frame: frameMs(0), colour: '#7a9a3a', muted: '#8a9099' };
 	var down = null, up = null, originEl = null;
-	var scene = null, cur = 'none', raf = 0, timer = 0, last = 0, dpr = 1, inView = true, hidden = false, still = false, mq = null;
+	var scene = null, cur = 'none', raf = 0, timer = 0, last = 0, dpr = 1, unit = 1, inView = true, hidden = false, still = false, paused = false, mq = null;
 	var focused = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
-	var ro = null, io = null, onMq = null, stillRated = false, mo = null, scheme = null, onScheme = null;
+	var ro = null, io = null, onMq = null, stillRated = false, mo = null, scheme = null, onScheme = null, stale = false, coloured = false;
 
 	cv.className = 'vt-backdrop';
 	cv.setAttribute('aria-hidden', 'true');
-	if (!ctx || typeof Path2D !== 'function') return { style: function() {}, update: function() {}, stop: function() {}, canvas: null };
+	if (!ctx || typeof Path2D !== 'function') return { style: function() {}, update: function() {}, stop: function() {}, canvas: null, frame: function() { return false; }, wants: function() { return false; }, period: function() { return 50; } };
 	host.insertBefore(cv, host.firstChild);
 
 	if (window.matchMedia) {
@@ -263,19 +277,24 @@ function mount(host, band, style) {
 		return ctx.fillStyle !== '#010203' ? v : fallback;
 	}
 
+	/* read once the canvas is in the page (mounted before, it has none),
+	   then again on a theme switch only */
 	function colours() {
 		env.colour = token('--vt-accent-line', env.colour);
 		env.muted = token('--vt-text-3', env.muted);
+		coloured = !!cv.isConnected;
 	}
 
 	function measure() {
 		var hr = host.getBoundingClientRect(), br = band.getBoundingClientRect();
 		var ox = hr.left + host.clientLeft, oy = hr.top + host.clientTop;
-		env.w = host.clientWidth; env.h = host.clientHeight;
-		env.box = { t: Math.max(0, br.top - oy), b: Math.min(env.h, br.bottom - oy) };
+		unit = unitPx() || 1;
+		env.w = host.clientWidth / unit; env.h = host.clientHeight / unit;
+		var held = !!(host.classList && host.classList.contains('vt-held') && br.bottom > br.top);
+		env.box = { t: Math.max(0, (br.top - oy) / unit), b: held ? env.h : Math.min(env.h, (br.bottom - oy) / unit) };
 		if (originEl) {
 			var r = originEl.getBoundingClientRect();
-			env.origin = { x: r.left + r.width / 2 - ox, y: r.top + r.height / 2 - oy };
+			env.origin = { x: (r.left + r.width / 2 - ox) / unit, y: (r.top + r.height / 2 - oy) / unit };
 		}
 		else env.origin = { x: env.w / 2, y: (env.box.t + env.box.b) / 2 };
 	}
@@ -305,18 +324,30 @@ function mount(host, band, style) {
 		else if (!still) scene.resize(false);
 	}
 
+	/* a poll's rate and geometry: read with the frame drawn, not between
+	   the poll's own DOM writes, where the read would make the browser lay
+	   the page out an extra time */
+	function refit() {
+		stale = false;
+		measure();
+		load();
+		fit(false);
+		if (still) paint();
+	}
+
 	function size(initial) {
+		stale = false;
 		measure();
 		dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-		cv.width = Math.round(env.w * dpr); cv.height = Math.round(env.h * dpr);
-		cv.style.width = env.w + 'px'; cv.style.height = env.h + 'px';
+		cv.width = Math.round(env.w * unit * dpr); cv.height = Math.round(env.h * unit * dpr);
+		cv.style.width = env.w * unit + 'px'; cv.style.height = env.h * unit + 'px';
 		load();
 		fit(initial);
 		paint();
 	}
 
 	function paint() {
-		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+		ctx.setTransform(dpr * unit, 0, 0, dpr * unit, 0, 0);
 		ctx.clearRect(0, 0, env.w, env.h);
 		if (!scene || !usable()) return;
 		ctx.save();
@@ -331,6 +362,7 @@ function mount(host, band, style) {
 	function tick(t) {
 		raf = 0;
 		if (!running()) return;
+		if (stale) refit();
 		scene.step(clamp((t - last) / 1000, 0, .1));
 		last = t;
 		paint();
@@ -339,15 +371,28 @@ function mount(host, band, style) {
 	}
 	function again() { timer = 0; if (running() && !raf) raf = requestAnimationFrame(tick); }
 
-	function running() { return !!scene && !still && !hidden && focused && inView && usable(); }
+	function running() { return !!scene && !still && !paused && !hidden && (focused || unfocused()) && inView && usable(); }
 	function halt() {
 		if (raf) cancelAnimationFrame(raf);
 		if (timer) clearTimeout(timer);
 		raf = timer = 0;
 	}
 	function run() {
+		/* on the caller's clock: only whether the next frame(t) draws */
+		if (external) { var on = running(); if (on && !live) last = performance.now(); live = on; return; }
 		if (running()) { if (!raf && !timer) { last = performance.now(); raf = requestAnimationFrame(tick); } }
 		else halt();
+	}
+	/* one frame at the caller's time t (external); false when there is
+	   nothing to draw, so the caller's clock can rest */
+	function frame(t) {
+		if (!running()) { live = false; return false; }
+		if (!live) { live = true; last = t; }
+		if (stale) refit();
+		scene.step(clamp((t - last) / 1000, 0, .1));
+		last = t;
+		paint();
+		return true;
 	}
 
 	function setStyle(s) {
@@ -383,7 +428,7 @@ function mount(host, band, style) {
 	}
 	var onVis = function() { hidden = !!document.hidden; run(); };
 	document.addEventListener('visibilitychange', onVis);
-	/* another window has the focus: the last frame stays */
+	/* another window has the focus: the last frame stays (unless opts.unfocused says on) */
 	var onBlur = function() { focused = false; run(); }, onFocus = function() { focused = true; run(); };
 	window.addEventListener('blur', onBlur);
 	window.addEventListener('focus', onFocus);
@@ -395,18 +440,28 @@ function mount(host, band, style) {
 		style: setStyle,
 		/* each poll: the uplink's rate (bit/s each way) and the node the
 		   stars stream from; the colours follow a theme switch */
+		/* (the colours follow a theme switch, onScheme) */
 		update: function(o) {
 			o = o || {};
 			down = o.down; up = o.up;
 			if (o.origin !== undefined) originEl = o.origin;
-			colours();
-			measure();
-			load();
-			fit(false);
-			if (still) paint();
+			stale = true;
+			if (!coloured) colours();
+			/* a still frame: at the next frame, after the poll's own DOM
+			   writes (measuring here would lay the page out an extra
+			   time); nothing to draw (none, folded, out of view): nothing
+			   read, the resize observer measures */
+			if (still && scene && !raf) raf = requestAnimationFrame(function() { raf = 0; if (still && scene && stale) refit(); });
 			run();
 		},
 		running: running,
+		/* external: draw one frame now; whether the next one is wanted;
+		   ms between frames at the current rate */
+		frame: frame,
+		wants: running,
+		period: function() { return env.frame; },
+		/* the page's refresh is paused: the last frame stays */
+		pause: function(on) { paused = !!on; run(); },
 		stop: function() {
 			halt(); scene = null;
 			if (ro) ro.disconnect();

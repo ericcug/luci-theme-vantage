@@ -43,12 +43,81 @@ test('fmt: bits, bytes, PHY rates, durations, placeholders for junk', () => {
 	assert.equal(fmt.macTail('nonsense'), '');
 });
 
+
+test('fmt: traffic reads in bytes when picked; link rates stay bitrates', () => {
+	try {
+		fmt.setSpeedUnits('bytes');
+		assert.equal(fmt.speedUnits(), 'bytes');
+		assert.equal(fmt.bits(8e6), '1 MB/s');
+		assert.equal(fmt.bits(372.3e6), '46.5 MB/s');
+		assert.equal(fmt.bits(12.34e3), '1.54 kB/s');
+		assert.equal(fmt.bits(800), '100 B/s');
+		assert.equal(fmt.bits(0), '0 B/s');
+		assert.equal(fmt.bits(-1), '—');
+		assert.equal(fmt.bits('x'), '—');
+		assert.equal(fmt.rates(12.3e6, 800), '↓ 1.54 MB/s  ↑ 100 B/s');
+		assert.equal(fmt.rates(0, 0), 'idle');
+		assert.deepEqual(fmt.rateParts(400e6, 1.6e9), { dn: '50.0', up: '200', unit: 'MB/s' }, 'one unit for both, as in bits');
+		assert.equal(fmt.phyRate(576400), '576 Mbit/s', 'a negotiated speed, not traffic');
+		fmt.setSpeedUnits('nibbles');
+		assert.equal(fmt.speedUnits(), 'bytes', 'an unknown unit changes nothing');
+	} finally {
+		fmt.setSpeedUnits('bits');
+	}
+	assert.equal(fmt.bits(8e6), '8 Mbit/s');
+});
+
+/* #168: the Ports tile breaks a note between these two, in every language */
+test('fmt.labelled: a note as its label and the rest, at the first colon, Chinese\'s too', () => {
+	assert.deepEqual(fmt.labelled('Dropped: 0 in · 3 out'), [ 'Dropped: ', '0 in · 3 out' ]);
+	assert.deepEqual(fmt.labelled('已丢弃：0 入 · 3 出'), [ '已丢弃：', '0 入 · 3 出' ]);
+	assert.deepEqual(fmt.labelled('Erreurs : 12 entrantes'), [ 'Erreurs : ', '12 entrantes' ]);
+	assert.deepEqual(fmt.labelled('Ratio: 1:2'), [ 'Ratio: ', '1:2' ], 'the first one');
+	for (const t of [ 'no colon here', 'ends with one:', '', ':' ]) assert.deepEqual(fmt.labelled(t), [ t ], t);
+	assert.deepEqual([ fmt.labelled(null), fmt.labelled(undefined), fmt.labelled(7) ], [ [ '' ], [ '' ], [ '7' ] ]);
+});
+
+test('fmt.daysAgo: days for two months, months for two years, then full years', () => {
+	assert.deepEqual([ 0, 0.9, 1, 1.5, 2, 59, 60, 91, 365, 700, 730, 731, 1095, 1096, 4000 ].map(d => fmt.daysAgo(d)),
+		[ 'today', 'today', '1 day ago', '1 day ago', '2 days ago', '59 days ago', '2 months ago', '3 months ago', '12 months ago', '23 months ago', '24 months ago', '2 years ago', '2 years ago', '3 years ago', '10 years ago' ]);
+	for (const junk of [ -1, null, undefined, 'x', NaN ]) assert.equal(fmt.daysAgo(junk), '—', String(junk));
+});
+
 test('fmt.safeText: neutralises reordering characters, cuts by code point', () => {
 	assert.equal(fmt.safeText('abc\u202egnp', 64), 'abc�gnp');
 	assert.equal(fmt.safeText('\u200b', 64), '�');
 	assert.equal(fmt.safeText('x'.repeat(10), 5), 'xxxx…');
 	assert.equal(fmt.safeText('😀😀😀', 2), '😀…');
 	assert.equal(fmt.safeText(null), '');
+});
+
+test('fmt.safeText: reads no more than its length can show, with the same result as reading all of it', () => {
+	/* the result as it was made before: all of the text replaced, then cut */
+	const src = require('fs').readFileSync(require('path').join(__dirname, '../luci-app-vantage/htdocs/luci-static/resources/vantage/fmt.js'), 'utf8');
+	const UNSAFE = new Function('return ' + /^var UNSAFE_TEXT = (\/.+\/g);$/m.exec(src)[1])();
+	const whole = (s, max) => {
+		if (s == null) return '';
+		const chars = Array.from(String(s).replace(UNSAFE, '\ufffd'));
+		max = max > 1 ? max : 64;
+		return chars.length > max ? chars.slice(0, max - 1).join('') + '…' : chars.join('');
+	};
+	/* pairs, lone halves of a pair, tag characters (a pair each), what is replaced and what is not */
+	const parts = [ 'a', 'é', '\u{1F600}', '\u200b', '\u202e', '\u0000', '\uDB40\uDC41', '\uDB40', '\uDC41', '\ufe0f', '\u3164', '\u{E0100}', ' ' ];
+	let seed = 7;
+	const rnd = n => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+	for (let i = 0; i < 20000; i++) {
+		let s = '';
+		for (let k = rnd(160); k > 0; k--) s += parts[rnd(parts.length)];
+		const max = [ undefined, 0, 1, 2, 3, 5, 8, 16, 32, 48, 64 ][rnd(11)];
+		assert.equal(fmt.safeText(s, max), whole(s, max), JSON.stringify([ s, max ]));
+	}
+	/* a reply of a megabyte: what is replaced and spread is the part that can show */
+	const seen = [], replace = String.prototype.replace, from = Array.from;
+	String.prototype.replace = function(re, to) { if (re instanceof RegExp) seen.push(this.length); return replace.call(this, re, to); };
+	Array.from = function(x) { seen.push(typeof x === 'string' ? x.length : -1); return from.apply(Array, arguments); };
+	try { assert.equal(fmt.safeText('\u202e'.repeat(1 << 20), 32), '\ufffd'.repeat(31) + '…'); }
+	finally { String.prototype.replace = replace; Array.from = from; }
+	assert.ok(seen.length && seen.every(n => n >= 0 && n <= 66), seen.join(' '));
 });
 
 test('wifi: bands, widths, generations (6E on 6 GHz)', () => {
@@ -69,6 +138,10 @@ test('wifi.phy: friendly PHY label and details', () => {
 	const p = wifi.phy({ rate: 576400, mhz: 160, eht: true, mcs: 3, nss: 2, eht_gi: 0 });
 	assert.equal(p.label, '576 Mbit/s · 160 MHz · EHT');
 	assert.equal(p.detail, 'MCS 3 · 2×2');
+	/* "short GI" is HT and VHT's; HE and EHT's guard intervals count up from the shortest */
+	assert.equal(wifi.phy({ rate: 866000, mhz: 80, vht: true, mcs: 9, nss: 2, short_gi: true }).detail, 'MCS 9 · 2×2 · short GI');
+	assert.equal(wifi.phy({ rate: 650000, mhz: 80, he: true, mcs: 7, nss: 2, he_gi: 1 }).detail, 'MCS 7 · 2×2');
+	assert.equal(wifi.phy({ rate: 650000, mhz: 80, eht: true, mcs: 7, nss: 2, eht_gi: 2 }).detail, 'MCS 7 · 2×2');
 	assert.equal(wifi.phy({ rate: 1000, mhz: 20 }).label, '1 Mbit/s · 20 MHz · legacy');
 	assert.equal(wifi.phy(null), null);
 });

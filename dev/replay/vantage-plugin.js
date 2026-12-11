@@ -13,9 +13,27 @@
                              plugin reads sysfs; none without one
      luci.vantage wired      the hosts of a bridge forwarding database
                              dump shaped as rtnl's: synthetic.js invents
-                             one, wired.js replaces the reply in --wired
+                             one, wired.js replaces the reply in --wired;
+                             no neighbours of a network without a bridge
+                             but routed.js's in --routed (neighbours() is
+                             the plugin's, for the tests)
+     luci.vantage routes     the route lookups' answers, shaped as rtnl's:
+                             kernelLookup() makes them from the interface
+                             dump the dashboard gets (server.js passes it,
+                             after --wired, --multiwan and --fullvpn
+                             rewrote it)
+     luci.vantage survey     { device }: no channels; the replay has no
+                             nl80211 (the model falls back to iwinfo
+                             info's noise). survey() is the plugin's
+                             reduction of an nl80211 dump, for the tests
+     luci.vantage stations   { device, macs }: no stations; the replay has
+                             no nl80211 (the stations keep iwinfo's
+                             counters). stations() is the plugin's
+                             reduction of its GET_STATION replies, for
+                             the tests
      luci.vantage set_alias  { mac, name, icon } -> uci vantage in the
                              store's overlay, committed at once
+     luci.vantage set_port   { device, name, icon }, likewise (#196)
    tests/plugin.test.js checks this file, the real plugin (when a host
    ucode binary is available) and names.js against the same cases, so the
    three stay in step.
@@ -36,6 +54,9 @@ const MAX_HOSTS = 512;
 const MAX_PER_PORT = 128;
 /* the kernel's numbers, as rtnl.const */
 const NUD_NOARP = 0x40, NUD_PERMANENT = 0x80, NTF_SELF = 0x02;
+const NUD_HEARD = 0x02 | 0x04 | 0x08 | 0x10;   /* reachable, stale, delay, probe */
+const NEIGH_FRESH_S = 300;
+const AF_INET = 2, AF_INET6 = 10, RT_TABLE_MAIN = 254, RTN_UNICAST = 1;
 
 /* rpcd ubus status codes */
 const INVALID_ARGUMENT = 2;
@@ -46,7 +67,12 @@ const POLICY = {
 	wireless: {},
 	thermal: {},
 	wired: {},
-	set_alias: { mac: 'string', name: 'string', icon: 'string' }
+	routes: {},
+	survey: { device: 'string' },
+	stations: { device: 'string', macs: 'array' },
+	set_alias: { mac: 'string', name: 'string', icon: 'string' },
+	set_port: { device: 'string', name: 'string', icon: 'string' },
+	set_quiet: { mac: 'string', quiet: 'boolean' }
 };
 
 function normMac(v) {
@@ -102,7 +128,7 @@ function shortString(v, max) { return (typeof v === 'string' && Buffer.byteLengt
 function obj(v) { return (v && typeof v === 'object' && !Array.isArray(v)) ? v : {}; }
 
 /* the encryption mode's leading run of mode characters, nothing after it */
-function encryption(v) { const m = typeof v === 'string' ? /^[A-Za-z0-9+_-]{1,40}/.exec(v) : null; return m ? m[0] : null; }
+function encryption(v) { const m = typeof v === 'string' ? /^[A-Za-z0-9+\/_-]{1,40}/.exec(v) : null; return m ? m[0] : null; }
 
 function reduceIface(i) {
 	const c = obj(i.config);
@@ -157,34 +183,95 @@ function uciTrue(v) {
 	return [ '1', 'on', 'true', 'yes', 'enabled' ].includes(v);
 }
 
+/* qcawificfg80211 (QSDK firmware such as QWRT), as the plugin's
+   qca_ifname() and qca_htmode(): a section without ifname is named after
+   its interface, taken when exists(name) says the device is there; htmode
+   is HT20 to HT160 whatever the standard, which hwmode carries */
+function qcaIfname(s, exists) {
+	const n = s['.name'];
+	return (typeof n === 'string' && /^[A-Za-z0-9_.-]{1,15}$/.test(n) && n !== '.' && n !== '..' && exists(n)) ? n : null;
+}
+
+function qcaHtmode(c) {
+	const ht = typeof c.htmode === 'string' ? /^HT(20|40|80|160)$/.exec(c.htmode) : null;
+	const hw = typeof c.hwmode === 'string' ? c.hwmode.toLowerCase() : '';
+	if (!ht) return c.htmode;
+	return hw.includes('be') ? 'EHT' + ht[1] : hw.includes('ax') ? 'HE' + ht[1] : hw.includes('ac') ? 'VHT' + ht[1] : c.htmode;
+}
+
 /* The same reply from uci wireless sections ([ { '.name', '.type', ... } ]
    in config order; null without the config), as the plugin's
-   wireless_from_config(): enabled interfaces that name their ifname, the
-   first section per name, no run state, no txpower */
-function wirelessFromConfig(sections) {
-	const radios = new Map(), taken = new Set(), out = {};
+   wireless_from_config(): enabled interfaces that name their ifname (or,
+   on qcawificfg80211, are named after one that exists(name)), the first
+   section per name, no run state, no txpower */
+function wirelessFromConfig(sections, exists) {
+	const out = {};
+	for (const [ name, r ] of configRadios(sections, exists)) out[name] = Object.assign(reduceRadio(r), { source: 'config' });
+	return out;
+}
+
+/* the radios of those sections, as the plugin's config_radios(): each
+   with its whole section (config) and the interfaces wirelessFromConfig()
+   takes for it, in a Map by name */
+function configRadios(sections, exists) {
+	const radios = new Map(), taken = new Set();
+	const there = typeof exists === 'function' ? exists : () => false;
 	const list = Array.isArray(sections) ? sections.filter(s => s && typeof s === 'object') : [];
 	for (const s of list)
 		if (s['.type'] === 'wifi-device' && /^[A-Za-z0-9_.-]{1,64}$/.test(s['.name']))
-			radios.set(s['.name'], { disabled: uciTrue(s.disabled), config: Object.assign({}, s, { txpower: null }), interfaces: [] });
+			radios.set(s['.name'], { disabled: uciTrue(s.disabled),
+				config: Object.assign({}, s, { txpower: null, htmode: s.type === 'qcawificfg80211' ? qcaHtmode(s) : s.htmode }), interfaces: [] });
 	for (const s of list) {
 		if (s['.type'] !== 'wifi-iface') continue;
-		const r = typeof s.device === 'string' ? radios.get(s.device) : null, ifname = s.ifname;
+		const r = typeof s.device === 'string' ? radios.get(s.device) : null;
+		const ifname = (s.ifname == null && r && r.config.type === 'qcawificfg80211') ? qcaIfname(s, there) : s.ifname;
 		if (!r || uciTrue(s.disabled) || typeof ifname !== 'string' || !/^[A-Za-z0-9_.-]{1,64}$/.test(ifname) || taken.has(ifname)) continue;
 		taken.add(ifname);
 		r.interfaces.push({ ifname, section: s['.name'],
 			config: Object.assign({}, s, { network: typeof s.network === 'string' ? s.network.split(/\s+/).filter(n => n !== '') : s.network }) });
 	}
-	for (const [ name, r ] of radios) out[name] = Object.assign(reduceRadio(r), { source: 'config' });
+	return radios;
+}
+
+/* the interfaces hostapd made for a network's VLANs (#164), as the
+   plugin's ap_vlans() reads them from the kernel's dump of the wireless
+   interfaces (`ifaces`, as ucode's nl80211 gives it): { ap interface:
+   [ name ] }. AP_VLAN interfaces (iftype 4) with the address of exactly
+   one access point interface (3) on their wiphy; not a WDS station's
+   (<ifname>.staN); 32 in all */
+function apVlans(ifaces) {
+	const res = Array.isArray(ifaces) ? ifaces : (ifaces && typeof ifaces === 'object') ? [ ifaces ] : [];
+	const key = i => (i && typeof i === 'object' && !Array.isArray(i) && Number.isInteger(i.wiphy) && typeof i.ifname === 'string' && /^[A-Za-z0-9_.-]{1,15}$/.test(i.ifname) && normMac(i.mac))
+		? i.wiphy + ' ' + normMac(i.mac) : null;
+	const aps = new Map(), out = Object.create(null);
+	let n = 0;
+	for (const i of res) {
+		const k = key(i);
+		if (k && i.iftype === 3) aps.set(k, aps.has(k) ? false : i.ifname);
+	}
+	for (const i of res) {
+		if (n >= 32) break;
+		const k = key(i), ap = (k && i.iftype === 4) ? aps.get(k) : null;
+		if (!ap || i.ifname.indexOf(ap + '.sta') === 0) continue;
+		(out[ap] || (out[ap] = [])).push(i.ifname);
+		n++;
+	}
+	for (const ap of Object.keys(out)) out[ap].sort();
 	return out;
 }
 
 /* reply of luci.vantage wireless: network.wireless status, or, when that
    object is missing (status null), the wireless config */
 /* netifd's status, unless it is missing or skipped every radio (no
-   handler for the vendor's driver type): then the config */
-function wirelessReply(status, sections) {
-	return (status && typeof status === 'object' && !Array.isArray(status) && Object.keys(status).length) ? reduceWireless(status) : wirelessFromConfig(sections);
+   handler for the vendor's driver type): then the config. Each access
+   point interface with its VLANs' interfaces (apVlans), where it has any */
+function wirelessReply(status, sections, exists, ifaces) {
+	const out = (status && typeof status === 'object' && !Array.isArray(status) && Object.keys(status).length) ? reduceWireless(status) : wirelessFromConfig(sections, exists);
+	const vl = apVlans(ifaces);
+	for (const r of Object.values(out))
+		for (const i of r.interfaces)
+			if (typeof i.ifname === 'string' && Object.prototype.hasOwnProperty.call(vl, i.ifname)) i.vlans = vl[i.ifname];
+	return out;
 }
 
 /* uci sections of one config from the store, in config order; null when
@@ -195,10 +282,57 @@ function storeSections(store, config) {
 	return Object.values(r.result[1].values || {}).sort((a, b) => (a['.index'] ?? 0) - (b['.index'] ?? 0));
 }
 
-/* The uci work of set_alias against a minimal cursor:
-     { sections(): [ { '.name', '.type', ... } ], add(type) -> sid,
+/* The uci work of set_alias and set_port against a minimal cursor:
+     { sections(): [ { '.name', '.type', ... } ], add(type, name) -> sid,
        set(sid, opt, value), del(sid, opt?), commit() -> bool,
-       revert()? } */
+       revert()? }
+   A new section gets a name made of its key (the plugin's section_id):
+   no other station or port gets it later, and it is none that libuci
+   makes up. Where a section that is not the key's holds it, the change
+   is refused.
+   One named section a key (the plugin's store_name): kind and opt are
+   the section type and the option that holds the key, same(s) whether a
+   section is the key's */
+function sectionId(kind, key) {
+	return kind + '_' + key.replace(/[^A-Za-z0-9]/g, c => c === ':' ? '' : '_' + c.charCodeAt(0).toString(16).padStart(2, '0'));
+}
+
+function storeName(uci, kind, opt, key, same, name, icon, max) {
+	const sections = uci.sections(), all = sections.filter(s => s['.type'] === kind);
+	const mine = all.filter(same);
+	let sid = mine.length ? mine[0]['.name'] : null, op;
+	if (name === '') {
+		if (!sid) return { ok: true, op: 'none' };
+		mine.forEach(s => uci.del(s['.name']));
+		op = 'delete';
+	}
+	else {
+		if (sid) {
+			/* stored as asked already: nothing is written */
+			if (mine.length === 1 && mine[0][opt] === key && mine[0].name === name && (mine[0].icon ?? null) === (icon || null)) return { ok: true, op: 'set' };
+			/* one section a key: update the first, drop duplicates */
+			mine.slice(1).forEach(s => uci.del(s['.name']));
+			if (icon === '' && mine[0].icon != null) uci.del(sid, 'icon');
+			op = 'set';
+		}
+		else {
+			if (all.length >= max) return { ok: false, error: 'too-many' };
+			sid = sectionId(kind, key);
+			if (sections.some(s => s['.name'] === sid) || !uci.add(kind, sid)) return { ok: false, error: 'failed' };
+			op = 'add';
+		}
+		uci.set(sid, opt, key);
+		uci.set(sid, 'name', name);
+		if (icon !== '') uci.set(sid, 'icon', icon);
+	}
+	if (!uci.commit()) {
+		/* a failed commit leaves the change pending: drop it */
+		if (uci.revert) uci.revert();
+		return { ok: false, error: 'failed' };
+	}
+	return { ok: true, op };
+}
+
 function setAlias(uci, args) {
 	const mac = normMac(args.mac);
 	if (!mac || isMulticast(mac)) return { ok: false, error: 'invalid-mac' };
@@ -206,34 +340,49 @@ function setAlias(uci, args) {
 	if (!v.ok) return v;
 	const icon = args.icon ?? '';
 	if (icon !== '' && !ICONS.includes(icon)) return { ok: false, error: 'invalid-icon' };
+	const r = storeName(uci, 'client', 'mac', mac, s => normMac(s.mac) === mac, v.value, icon, MAX_ALIASES);
+	return r.ok ? { ...r, mac } : r;
+}
 
-	const clients = uci.sections().filter(s => s['.type'] === 'client');
-	const mine = clients.filter(s => normMac(s.mac) === mac).map(s => s['.name']);
+/* set_port (#196): a port section a device, at most MAX_PORT_NAMES; its
+   icon a station's or 'ap' */
+const MAX_PORT_NAMES = 64;
+const PORT_DEV = /^[A-Za-z0-9_.-]{1,15}$/;
+function setPort(uci, args) {
+	const device = args.device;
+	if (typeof device !== 'string' || !PORT_DEV.test(device)) return { ok: false, error: 'invalid-device' };
+	const v = validateName(args.name);
+	if (!v.ok) return v;
+	const icon = args.icon ?? '';
+	if (icon !== '' && icon !== 'ap' && !ICONS.includes(icon)) return { ok: false, error: 'invalid-icon' };
+	const r = storeName(uci, 'port', 'device', device, s => s.device === device, v.value, icon, MAX_PORT_NAMES);
+	return r.ok ? { ...r, device } : r;
+}
+
+/* set_quiet's uci work (#110): a quiet section per muted MAC, at most
+   MAX_QUIET, against the same minimal cursor as setAlias */
+const MAX_QUIET = 512;
+function setQuiet(uci, args) {
+	const mac = normMac(args.mac);
+	if (!mac || isMulticast(mac)) return { ok: false, error: 'invalid-mac' };
+	if (typeof args.quiet !== 'boolean') return { ok: false, error: 'invalid-value' };
+	const sections = uci.sections(), quiet = sections.filter(s => s['.type'] === 'quiet');
+	const mine = quiet.filter(s => normMac(s.mac) === mac).map(s => s['.name']);
 	let op;
-	if (v.value === '') {
+	if (args.quiet) {
+		if (mine.length) return { ok: true, op: 'none', mac };
+		if (quiet.length >= MAX_QUIET) return { ok: false, error: 'too-many' };
+		const sid = sectionId('quiet', mac);
+		if (sections.some(s => s['.name'] === sid) || !uci.add('quiet', sid)) return { ok: false, error: 'failed' };
+		uci.set(sid, 'mac', mac);
+		op = 'add';
+	}
+	else {
 		if (!mine.length) return { ok: true, op: 'none', mac };
 		mine.forEach(sid => uci.del(sid));
 		op = 'delete';
 	}
-	else if (mine.length) {
-		uci.set(mine[0], 'mac', mac);
-		uci.set(mine[0], 'name', v.value);
-		if (icon !== '') uci.set(mine[0], 'icon', icon);
-		else uci.del(mine[0], 'icon');
-		mine.slice(1).forEach(sid => uci.del(sid));
-		op = 'set';
-	}
-	else {
-		if (clients.length >= MAX_ALIASES) return { ok: false, error: 'too-many' };
-		const sid = uci.add('client');
-		if (!sid) return { ok: false, error: 'failed' };
-		uci.set(sid, 'mac', mac);
-		uci.set(sid, 'name', v.value);
-		if (icon !== '') uci.set(sid, 'icon', icon);
-		op = 'add';
-	}
 	if (!uci.commit()) {
-		/* a failed commit leaves the change pending: drop it */
 		if (uci.revert) uci.revert();
 		return { ok: false, error: 'failed' };
 	}
@@ -251,6 +400,70 @@ function argsOk(method, args) {
 		if (t !== pol[k]) return false;
 	}
 	return true;
+}
+
+/* survey: [ { mhz, noise } ] of an nl80211 survey dump of dev (an
+   array of messages; null for none or a failure, false when cut short), as the
+   plugin's survey(): each channel with a noise value, at most MAX_SURVEY.
+   wireless(dev) stands for the plugin's phy80211 check: an interface
+   cfg80211 does not drive is not asked (#124) */
+const MAX_SURVEY = 256, MAX_MHZ = 100000;
+function survey(dev, dump, wireless) {
+	const out = [];
+	if (typeof dev !== 'string' || !/^[A-Za-z0-9_.-]{1,15}$/.test(dev) || dev === '.' || dev === '..' || !wireless(dev)) return out;
+	const res = Array.isArray(dump) ? dump : (dump && typeof dump === 'object') ? [ dump ] : [];
+	for (const m of res) {
+		const s = (m && typeof m === 'object' && !Array.isArray(m) && m.survey_info && typeof m.survey_info === 'object' && !Array.isArray(m.survey_info)) ? m.survey_info : null;
+		const mhz = s ? s.frequency : null, noise = s ? s.noise : null;
+		if (!Number.isInteger(mhz) || mhz <= 0 || mhz > MAX_MHZ || !Number.isInteger(noise) || noise === 0 || noise < -128 || noise > 127) continue;
+		out.push({ mhz, noise });
+		if (out.length >= MAX_SURVEY) break;
+	}
+	return out;
+}
+
+/* stations: { mac: { rx_bytes, tx_bytes, rx_packets, tx_packets } } for
+   the MACs in macs on dev, as the plugin's stations(): only where
+   wireless(dev) says cfg80211 drives dev (its phy80211 check) and the uci
+   wireless sections give it a qcawificfg80211 radio (as configRadios()
+   names its interfaces, exists(name): the device is there), and Wi-Fi DS
+   does not carry that interface's frames (qcaDs). Each unicast
+   MAC is asked for once, MAX_STATIONS at most, of station(mac), which
+   stands for one NL80211_CMD_GET_STATION (its reply, as ucode's nl80211
+   gives it); a station without a counter is left out */
+const MAX_STATIONS = 128, MAX_COUNTER = Number.MAX_SAFE_INTEGER;
+/* whether Wi-Fi DS carries the frames of an interface (its wifi-iface
+   section c), as the plugin's qca_ds(): ppe_vp 3, unless a qcawifi
+   section turns ppe_ds_enable off */
+function qcaDs(c, sections) {
+	if (String(c && c.ppe_vp) !== '3') return false;
+	const list = Array.isArray(sections) ? sections.filter(s => s && typeof s === 'object') : [];
+	return !list.some(s => s['.type'] === 'qcawifi' && [ '0', 'off', 'false', 'no', 'disabled' ].includes(s.ppe_ds_enable));
+}
+function stations(dev, macs, sections, exists, wireless, station) {
+	const out = {}, asked = new Set();
+	if (typeof dev !== 'string' || !/^[A-Za-z0-9_.-]{1,15}$/.test(dev) || dev === '.' || dev === '..' || !wireless(dev) || !Array.isArray(macs)) return out;
+	const r = [ ...configRadios(sections, exists).values() ].find(r => r.config.type === 'qcawificfg80211' && r.interfaces.some(i => i.ifname === dev));
+	const ic = r ? r.interfaces.find(i => i.ifname === dev).config : null;
+	if (!ic || qcaDs(ic, sections)) return out;
+	const counter = v => Number.isInteger(v) && v >= 0 && v <= MAX_COUNTER ? v : null;
+	for (const m of macs.slice(0, MAX_STATIONS)) {
+		const mac = normMac(m);
+		if (!mac || isMulticast(mac) || asked.has(mac)) continue;
+		asked.add(mac);
+		const res = station(mac);
+		const s = (res && typeof res === 'object' && !Array.isArray(res) && res.sta_info && typeof res.sta_info === 'object' && !Array.isArray(res.sta_info)) ? res.sta_info : {};
+		const got = {
+			rx_bytes: counter(s.rx_bytes64) ?? counter(s.rx_bytes),
+			tx_bytes: counter(s.tx_bytes64) ?? counter(s.tx_bytes),
+			rx_packets: counter(s.rx_packets),
+			tx_packets: counter(s.tx_packets)
+		};
+		const c = {};
+		for (const [ k, v ] of Object.entries(got)) if (v != null) c[k] = v;
+		if (Object.keys(c).length) out[mac] = c;
+	}
+	return out;
 }
 
 /* thermal: [ { zone, type, temp } ] from a fixtures.js Fixtures (or
@@ -292,6 +505,82 @@ function wired(fdb) {
 	return out;
 }
 
+/* neighbours: [ { mac, dev, seen } ] from the two neighbour dumps as rtnl
+   gives them, { 2: IPv4's, 10: IPv6's } (or nothing), as the plugin's
+   neighbours(): the hosts on a network without a bridge (#178). `plain`
+   says whether a device is no bridge and no interface cfg80211 drives;
+   a VLAN on one by its name (br-lan.20) is left out too. The replay's
+   are routed.js's (--routed), already in this form. */
+function neighbours(dumps, plain) {
+	const out = [], at = Object.create(null), per = Object.create(null);
+	const netdev = v => typeof v === 'string' && /^[A-Za-z0-9_.-]{1,15}$/.test(v);
+	for (const fam of [ AF_INET, AF_INET6 ]) {
+		const dump = dumps && typeof dumps === 'object' ? dumps[fam] : null;
+		for (const n of Array.isArray(dump) ? dump : []) {
+			const mac = (n && typeof n === 'object' && !Array.isArray(n)) ? normMac(n.lladdr) : null;
+			const dev = mac && netdev(n.dev) ? n.dev : null;
+			const age = dev && n.cacheinfo && typeof n.cacheinfo === 'object' && !Array.isArray(n.cacheinfo) ? n.cacheinfo.confirmed : null;
+			if (!dev || isMulticast(mac) || !Number.isInteger(n.state) || !(n.state & NUD_HEARD) ||
+			    !Number.isInteger(age) || age < 0 || age >= NEIGH_FRESH_S * 100) continue;
+			const k = dev + '|' + mac, seen = Math.floor(age / 100);
+			if (at[k]) at[k].seen = Math.min(at[k].seen, seen);
+			else if (plain(dev) && plain(dev.split('.')[0]) && out.length < MAX_HOSTS && (per[dev] || 0) < MAX_PER_PORT) {
+				per[dev] = (per[dev] || 0) + 1;
+				out.push(at[k] = { mac, dev, seen });
+			}
+		}
+	}
+	return out;
+}
+
+/* routes: [ { family, dev, metric } ] from the two lookups' answers as
+   rtnl gives them, { 2: IPv4's, 10: IPv6's } (a route, false for the
+   kernel's error, which for a lookup is no route, null when not sent), as
+   the plugin's routes(): a unicast default route in the main table (no
+   dst) is kept, IPv4 then IPv6, dev null over several next hops; null
+   when a lookup was not sent */
+function routes(answers) {
+	const out = [];
+	const netdev = v => typeof v === 'string' && /^[A-Za-z0-9_.-]{1,15}$/.test(v) ? v : null;
+	for (const fam of [ AF_INET, AF_INET6 ]) {
+		const r = answers && typeof answers === 'object' ? answers[fam] : null;
+		if (r === null || r === undefined) return null;
+		if (typeof r !== 'object' || Array.isArray(r) || r.family !== fam || r.dst != null || r.table !== RT_TABLE_MAIN || r.type !== RTN_UNICAST) continue;
+		const m = r.priority ?? 0;
+		out.push({ family: fam === AF_INET ? 4 : 6, dev: netdev(r.oif), metric: Number.isInteger(m) && m >= 0 ? m : 0 });
+	}
+	return out;
+}
+
+/* The replay's kernel: the lookups' answers (for routes()) from netifd's
+   routes as the kernel keeps them. netifd adds a route replacing one of
+   the same family and metric, so of a tunnel's and its line's the
+   tunnel's is kept, added later (a tunnel waits for a route to its
+   endpoint); a lookup answers with the lowest metric left, or false
+   when the family has none. Invented here; the device answers from its
+   own table. */
+const TUNNEL_PROTO = /^(wireguard|openvpn|gre|vti|xfrm|ipip|6in4)$/;
+function kernelLookup(ifaces) {
+	const best = { [AF_INET]: null, [AF_INET6]: null };
+	for (const i of Array.isArray(ifaces) ? ifaces : []) {
+		if (!i || !i.up) continue;
+		for (const r of Array.isArray(i.route) ? i.route : []) {
+			if (!r || +r.mask !== 0 || (r.target !== '0.0.0.0' && r.target !== '::')) continue;
+			const v6 = r.target === '::', fam = v6 ? AF_INET6 : AF_INET;
+			const t = r.table != null ? r.table : i[v6 ? 'ip6table' : 'ip4table'];
+			if (!(t == null || t === '' || t === 'main' || +t === 254)) continue;
+			let m = r.metric != null ? +r.metric : +i.metric;
+			m = isFinite(m) ? m : 0;
+			if (v6 && m === 0) m = 1024;
+			const tun = TUNNEL_PROTO.test(i.proto || ''), b = best[fam];
+			if (!b || m < b.priority || (m === b.priority && tun && !b.tun))
+				best[fam] = { tun, family: fam, table: RT_TABLE_MAIN, type: RTN_UNICAST, oif: i.l3_device || i.device, priority: m };
+		}
+	}
+	const answer = b => b ? { family: b.family, table: b.table, type: b.type, oif: b.oif, priority: b.priority } : false;
+	return { [AF_INET]: answer(best[AF_INET]), [AF_INET6]: answer(best[AF_INET6]) };
+}
+
 /* a uci cursor on the replay store's overlay for one config */
 function storeCursor(store) {
 	const u = (method, a) => store.uci(method, Object.assign({ config: CONFIG }, a));
@@ -301,7 +590,7 @@ function storeCursor(store) {
 			const r = u('get', {});
 			return ok(r) ? Object.values(r.result[1].values || {}) : [];
 		},
-		add: type => { const r = u('add', { type }); return ok(r) ? r.result[1].section : null; },
+		add: (type, name) => { const r = u('add', { type, name }); return ok(r) ? r.result[1].section : null; },
 		set: (sid, opt, value) => u('set', { section: sid, values: { [opt]: value } }),
 		del: (sid, opt) => u('delete', opt == null ? { section: sid } : { section: sid, option: opt }),
 		commit: () => ok(u('commit', {}))
@@ -316,12 +605,19 @@ function call(store, method, args) {
 	if (method === 'wireless') {
 		const status = store.data('network.wireless', 'status', {});
 		const empty = status && typeof status === 'object' && !Object.keys(status).length;
-		return { result: [ 0, wirelessReply(status, status == null || empty ? storeSections(store, 'wireless') : null) ] };
+		const devs = obj(store.data('network.device', 'status', {}));
+		return { result: [ 0, wirelessReply(status, status == null || empty ? storeSections(store, 'wireless') : null, n => Object.prototype.hasOwnProperty.call(devs, n)) ] };
 	}
 	if (method === 'thermal') return { result: [ 0, { zones: thermal(store.fixtures) } ] };
+	if (method === 'survey') return { result: [ 0, { results: survey(args.device, null, () => false) } ] };
+	if (method === 'stations') return { result: [ 0, { stations: stations(args.device, args.macs, null, () => false, () => false, () => null) } ] };
 	if (method === 'wired') return { result: [ 0, { hosts: wired(store.synthetic && store.synthetic.fdb ? store.synthetic.fdb() : null) } ] };
+	if (method === 'routes') {
+		const dump = typeof store.ifaceDump === 'function' ? store.ifaceDump() : ((store.data('network.interface', 'dump', {}) || {}).interface || null);
+		return { result: [ 0, { routes: routes(kernelLookup(dump)) } ] };
+	}
 	if (store.uciSeed) store.uciSeed(CONFIG, { main: { '.anonymous': false, '.type': 'vantage', '.name': 'main' } });
-	return { result: [ 0, setAlias(storeCursor(store), args) ] };
+	return { result: [ 0, (method === 'set_quiet' ? setQuiet : method === 'set_port' ? setPort : setAlias)(storeCursor(store), args) ] };
 }
 
-module.exports = { OBJECT, POLICY, MAX_ALIASES, NAME_MAX, ICONS, normMac, validateName, reduceWireless, wirelessFromConfig, wirelessReply, thermal, wired, setAlias, argsOk, call };
+module.exports = { OBJECT, POLICY, MAX_ALIASES, MAX_QUIET, MAX_PORT_NAMES, MAX_SURVEY, MAX_STATIONS, NAME_MAX, ICONS, normMac, validateName, reduceWireless, wirelessFromConfig, configRadios, wirelessReply, apVlans, thermal, wired, neighbours, routes, kernelLookup, survey, stations, setAlias, setQuiet, setPort, argsOk, call };

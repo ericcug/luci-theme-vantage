@@ -1,8 +1,9 @@
 # Installing Vantage
 
-This guide covers installing the Vantage theme (`luci-theme-vantage`) and
-dashboard (`luci-app-vantage`) on a router running OpenWrt, building them
-into your own firmware, and undoing all of it again.
+This guide covers installing the Vantage theme (`luci-theme-vantage`),
+dashboard (`luci-app-vantage`), and optional add-ons (`luci-app-vantage-aps`,
+`luci-app-vantage-traffic`, `luci-app-vantage-tailscale`) on a router running
+OpenWrt, building them into your own firmware, and undoing all of it again.
 
 All examples use `192.0.2.1` for the router. That is a placeholder from the
 documentation address range; replace it with your router's LAN address.
@@ -13,25 +14,29 @@ documentation address range; replace it with your router's LAN address.
 once:
 
 ```sh
-wget -O /etc/apk/keys/vantage-signing.pem https://anothadev.github.io/luci-theme-vantage/vantage-signing.pem
-sha256sum /etc/apk/keys/vantage-signing.pem   # must be c8a6c83eeb49ca2407932fb5e95785776128cef87db75ebaea0fe4171eee2157
-echo 'https://anothadev.github.io/luci-theme-vantage/25.12/packages.adb' >> /etc/apk/repositories.d/customfeeds.list
-apk update && apk add luci-theme-vantage luci-app-vantage
+key=$(mktemp) &&
+wget -O "$key" https://anothadev.github.io/luci-theme-vantage/vantage-signing.pem &&
+echo "c8a6c83eeb49ca2407932fb5e95785776128cef87db75ebaea0fe4171eee2157  $key" | sha256sum -c - &&
+cp "$key" /etc/apk/keys/vantage-signing.pem &&
+echo 'https://anothadev.github.io/luci-theme-vantage/25.12/packages.adb' >> /etc/apk/repositories.d/customfeeds.list &&
+apk update &&
+apk add luci-theme-vantage luci-app-vantage
 ```
 
-If the fingerprint differs, stop and delete the key file. Later versions
-install with `apk update && apk upgrade`. See
+The commands stop before anything is installed if the key's hash
+differs. Later versions install with `apk update && apk upgrade`. See
 [Signed repository](#signed-repository).
 
-**From files**, on OpenWrt 25.12, with the two `.apk` files and `SHA256SUMS` from a
+**From files**, on OpenWrt 25.12, with the theme's and the dashboard's `.apk` files and `SHA256SUMS` from a
 [release](#from-a-github-release) (or your [own build](#build-from-source))
 in the current directory on your computer:
 
 ```sh
-sha256sum -c --ignore-missing SHA256SUMS
-scp -O luci-theme-vantage-*.apk luci-app-vantage-*.apk root@192.0.2.1:/tmp/
-ssh root@192.0.2.1 'apk add --no-network --allow-untrusted /tmp/luci-theme-vantage-*.apk /tmp/luci-app-vantage-*.apk'
-ssh root@192.0.2.1 'rm -f /tmp/luci-theme-vantage-*.apk /tmp/luci-app-vantage-*.apk'
+f=$(awk '/ luci-(theme|app)-vantage-[0-9].*\.apk$/ {print $2}' SHA256SUMS) &&
+grep -E ' luci-(theme|app)-vantage-[0-9].*\.apk$' SHA256SUMS | sha256sum -c - &&
+ssh root@192.0.2.1 'mkdir -m 700 /tmp/vantage' &&
+scp -O $f root@192.0.2.1:/tmp/vantage/ &&
+ssh root@192.0.2.1 'apk add --no-network --allow-untrusted /tmp/vantage/*.apk; s=$?; rm -r /tmp/vantage; exit $s'
 ```
 
 Then **log out of LuCI and log in again**. The dashboard is now the first
@@ -42,9 +47,13 @@ page you see after login. Every step is explained below.
 - [Requirements](#requirements)
 - [Get the packages](#get-the-packages)
   - [From a GitHub release](#from-a-github-release)
+  - [Signed repository](#signed-repository)
   - [Build from source](#build-from-source)
 - [Install on the router](#install-on-the-router)
 - [What the install changes](#what-the-install-changes)
+  - [Other access points (optional)](#other-access-points-optional)
+  - [Per-device traffic (optional, experimental)](#per-device-traffic-optional-experimental)
+  - [Tailscale tile (optional)](#tailscale-tile-optional)
 - [Switch themes](#switch-themes)
 - [Languages](#languages)
 - [Upgrade, downgrade, uninstall](#upgrade-downgrade-uninstall)
@@ -79,17 +88,27 @@ same two files install on every target: MIPS, ARM, x86 and the rest.
 
 Releases since 1.0.8 also carry `.ipk` packages built with the 24.10.8
 SDK, and a signed 24.10 repository. That repository uses its own usign
-key, fingerprint `297430484082d03d`. One-time setup on the router:
+key. Its SHA-256 (of the key file) is:
+
+    427da4a0b83a258f831f18b5408fd91101b8ac8d34a7d7a4011670d3b8c6d5ba
+
+One-time setup on the router:
 
 ```sh
-wget -O /tmp/vantage-24.10.usign.pub https://anothadev.github.io/luci-theme-vantage/vantage-24.10.usign.pub
-usign -F -p /tmp/vantage-24.10.usign.pub
-# must print 297430484082d03d
-opkg-key add /tmp/vantage-24.10.usign.pub
-echo 'src/gz vantage https://anothadev.github.io/luci-theme-vantage/24.10' >> /etc/opkg/customfeeds.conf
-opkg update
+key=$(mktemp) &&
+wget -O "$key" https://anothadev.github.io/luci-theme-vantage/vantage-24.10.usign.pub &&
+echo "427da4a0b83a258f831f18b5408fd91101b8ac8d34a7d7a4011670d3b8c6d5ba  $key" | sha256sum -c - &&
+opkg-key add "$key" &&
+echo 'src/gz vantage https://anothadev.github.io/luci-theme-vantage/24.10' >> /etc/opkg/customfeeds.conf &&
+opkg update &&
 opkg install luci-theme-vantage luci-app-vantage
 ```
+
+The commands stop before anything is installed if the key's hash differs.
+Earlier versions of this guide compared `usign -F` with `297430484082d03d`.
+That proves nothing: the number is stored in the key file, and any other key
+can carry the same one. If you set up the repository that way, compare
+`sha256sum /etc/opkg/keys/297430484082d03d` with the hash above.
 
 Upgrade with `opkg update && opkg upgrade luci-theme-vantage
 luci-app-vantage`. Upgrading from a self-built 1.0.7 or older `.ipk` switches
@@ -97,9 +116,10 @@ LuCI back to Bootstrap once (opkg runs the old package's removal script
 during the upgrade); choose Vantage again under System → System →
 Language and Style. opkg checks `Packages.sig` against `/etc/opkg/keys`
 and each package against the hash in the index. Remove a language package
-before the app (`opkg remove luci-i18n-vantage-zh-cn luci-app-vantage
-luci-theme-vantage`); opkg leaves the empty directories behind, which is
-harmless.
+before the app (`opkg remove luci-i18n-vantage-zh-cn
+luci-i18n-vantage-theme-zh-cn luci-app-vantage luci-theme-vantage`); opkg leaves the empty directories behind, which is
+harmless. Removing the packages keeps the key and the feed trusted; see
+[Uninstall](#uninstall).
 
 Tested on a 24.10.8 router (x86, without Wi-Fi or add-ons): an upgrade
 from 1.0.6, removal, a fresh install with the Chinese translation, and the
@@ -122,12 +142,40 @@ from your configured package feeds.
 | `rpcd-mod-iwinfo` | app | lists radios and connected stations | yes (with `luci-mod-status`) |
 | `rpcd-mod-rrdns` | app, optional | client names from reverse DNS | yes (with `luci-light`) |
 | `umdns` | app, optional | client names from mDNS (`.local` announcements) | no |
+| `ethtool` | app, optional | a DSA switch's own byte counters for its ports | no |
 
 When an optional package is missing, the dashboard leaves that name source
 out and keeps working.
 
-Space: the download is about 105 KB in total, and the two packages take
-about 400 KB once installed (less on a compressed overlay).
+`ethtool` matters on a router or access point whose Ethernet ports are a
+switch chip's under DSA (most with several LAN ports since OpenWrt 21.02;
+`ls /sys/class/net/*/dsa` lists the chip's link to the CPU there). The
+kernel counts on such a port only what passes the device's CPU: what the
+chip forwards from one of its ports to another (a computer on `lan1`
+fetching from a NAS on `lan2`, an access point on `lan3` and the devices
+behind it) never shows there, and the Ports tile and the Wired branch
+read near zero for it (#156). With `ethtool` installed the dashboard
+reads the chip's own counters instead, one `ethtool -S <port>` a port at
+each poll (not for a port without a link: its counters cannot move), and
+a paired access point's report carries its own. Without
+it nothing changes and nothing is started for it. Install it, then
+reload the dashboard:
+
+```sh
+apk add ethtool        # OpenWrt 25.12
+opkg install ethtool   # OpenWrt 24.10
+```
+
+(`ethtool-full` works as well.) The chip's counters are read for the
+switch drivers whose names the dashboard knows: `mt7530` (MT7530, MT7531,
+MT7988; from Linux 6.16 it puts them in the kernel's counters itself),
+`qca8k`, `mv88e6xxx`, `b53` and `bcm_sf2`, `lantiq_gswip` and
+`rtl8366rb`. For any other driver the kernel's counters stay; some
+(`rtl8365mb`, `ksz`, `felix`, `ar9331`, `xrs700x`) count the chip's
+traffic there already.
+
+Space: the download is about 250 KB in total, and the two packages take
+about 900 KB once installed (less on a compressed overlay).
 
 ### Browser
 
@@ -135,14 +183,16 @@ The theme and dashboard use current CSS (`:has()`, `color-mix()`, container
 queries, subgrid). Any evergreen browser from 2023 or later works: Chrome
 or Edge 117+, Firefox 121+, Safari 16.2+ (these minimum versions come from
 the features the CSS uses; older browsers are not tested). No external
-fonts, scripts or CDNs are loaded, so the UI works without internet access.
+fonts, scripts or CDNs are loaded, so the UI works without internet access;
+the fixed-width font comes from the router with the theme.
 
 ## Get the packages
 
 You need three files: `luci-theme-vantage-<version>.apk`,
 `luci-app-vantage-<version>.apk` and `SHA256SUMS`. Install either package
 on its own or both together; the theme doesn't need the app, and the app
-works under any LuCI theme. For a translation, add its language packages
+on its own works under any LuCI theme (with both, see
+[Switch themes](#switch-themes)). For a translation, add its language packages
 (see [Languages](#languages)).
 
 ### From a GitHub release
@@ -153,7 +203,13 @@ Releases are published at
 > **Note:** if the release you want has no packages attached,
 > [build from source](#build-from-source).
 
-Each release carries the two `.apk` files, the language packages of every
+Each release carries the theme's and the dashboard's `.apk` files, the
+optional access point add-on (`luci-app-vantage-aps`, see
+[Other access points](#other-access-points-optional)), the optional,
+experimental per-device traffic (`luci-app-vantage-traffic`, see
+[Per-device traffic](#per-device-traffic-optional-experimental)), the
+optional Tailscale tile (`luci-app-vantage-tailscale`, see
+[Tailscale tile](#tailscale-tile-optional)), the language packages of every
 translation it has (`luci-i18n-vantage-*.apk`, see [Languages](#languages))
 and a `SHA256SUMS` file listing their SHA-256 hashes. Download the packages
 you want and `SHA256SUMS` from the release page, then check them on your
@@ -189,10 +245,13 @@ and on the repository site. Its SHA-256 (of the PEM file) is:
 Set it up once on the router:
 
 ```sh
-wget -O /etc/apk/keys/vantage-signing.pem https://anothadev.github.io/luci-theme-vantage/vantage-signing.pem
-sha256sum /etc/apk/keys/vantage-signing.pem   # must be c8a6c83eeb49ca2407932fb5e95785776128cef87db75ebaea0fe4171eee2157
-echo 'https://anothadev.github.io/luci-theme-vantage/25.12/packages.adb' >> /etc/apk/repositories.d/customfeeds.list
-apk update && apk add luci-theme-vantage luci-app-vantage
+key=$(mktemp) &&
+wget -O "$key" https://anothadev.github.io/luci-theme-vantage/vantage-signing.pem &&
+echo "c8a6c83eeb49ca2407932fb5e95785776128cef87db75ebaea0fe4171eee2157  $key" | sha256sum -c - &&
+cp "$key" /etc/apk/keys/vantage-signing.pem &&
+echo 'https://anothadev.github.io/luci-theme-vantage/25.12/packages.adb' >> /etc/apk/repositories.d/customfeeds.list &&
+apk update &&
+apk add luci-theme-vantage luci-app-vantage
 ```
 
 Upgrades then come with the rest of your packages:
@@ -214,19 +273,19 @@ once: it replaces the pins with plain names and installs the repository
 version. From then on `apk upgrade` works. Check with
 `grep vantage /etc/apk/world` (plain names, no `><`).
 
-To stop trusting the project, delete the key and the repository line:
-`rm /etc/apk/keys/vantage-signing.pem`, then remove the line from
-`/etc/apk/repositories.d/customfeeds.list`. Installed packages stay.
+To stop trusting the project, remove the key and the repository line as
+shown under [Uninstall](#uninstall). Installed packages stay.
 
 The repository holds the latest release only; to install an older version,
 use its files from the release page. The key is used by CI on tagged
-releases; if it ever has to be replaced, the new fingerprint will be
-announced in a release and in this guide, and you would install the new
-key the same way.
+releases; if it ever has to be replaced, the new hash will be announced in a
+release and in this guide. Remove the old key first (see
+[Uninstall](#uninstall)), then install the new one the same way: a key left
+in place stays trusted.
 
 ### Build from source
 
-`dev/build/sdk-build.sh` builds both packages, and a language package for
+`dev/build/sdk-build.sh` builds the five packages, and a language package for
 each translation in the tree, inside the official OpenWrt SDK container
 image.
 
@@ -239,7 +298,7 @@ You need:
   `security-tests/verify_built_apk.js`). The script calls `podman`
   directly and does not use Docker.
 - About **5 GB of disk** for the SDK image
-  (`ghcr.io/openwrt/sdk:x86_64-25.12.4`, pulled by digest) plus a few
+  (`ghcr.io/openwrt/sdk:x86_64-25.12.6`, pulled by digest) plus a few
   hundred MB while building. The container is removed afterwards; the image
   stays.
 - **Network access**: the first run pulls the image, and every build clones
@@ -251,8 +310,8 @@ You need:
 ```sh
 git clone https://github.com/anothaDev/luci-theme-vantage.git
 cd luci-theme-vantage
-dev/build/sdk-build.sh              # SDK 25.12.4, current commit (HEAD)
-dev/build/sdk-build.sh 25.12.4 <tag-or-commit>
+dev/build/sdk-build.sh              # SDK 25.12.6, current commit (HEAD)
+dev/build/sdk-build.sh 25.12.6 <tag-or-commit>
 ```
 
 The first argument is the SDK release, the second any git revision. The
@@ -284,7 +343,7 @@ package with `security-tests/verify_built_apk.js`, using the SDK's own
 dependencies, install and remove scripts, and that every packaged file is
 the commit's source after LuCI's build transforms (JavaScript minification,
 `?v=<version>` in templates, catalogues compiled by `po2lmo`). The set of
-packages must be exactly the two plus one language package per
+packages must be exactly the five plus one language package per
 `po/<lang>/` directory of each, named the way the SDK's `luci.mk` names
 them. Then it replaces the previous contents of `dist/<release>/` (only its
 own file names) with:
@@ -292,7 +351,10 @@ own file names) with:
 | File | Contents |
 |---|---|
 | `luci-theme-vantage-<version>.apk`, `luci-app-vantage-<version>.apk` | the packages |
-| `luci-i18n-vantage-<lang>-<version>.apk`, `luci-i18n-vantage-theme-<lang>-<version>.apk` | language packages, one pair per translation (none without translations) |
+| `luci-app-vantage-aps-<version>.apk` | the optional access point add-on |
+| `luci-app-vantage-traffic-<version>.apk` | the optional, experimental per-device traffic |
+| `luci-app-vantage-tailscale-<version>.apk` | the optional Tailscale tile |
+| `luci-i18n-vantage-<lang>-<version>.apk`, `luci-i18n-vantage-aps-<lang>-<version>.apk`, `luci-i18n-vantage-traffic-<lang>-<version>.apk`, `luci-i18n-vantage-tailscale-<lang>-<version>.apk`, `luci-i18n-vantage-theme-<lang>-<version>.apk` | language packages, one of each per translation (none without translations) |
 | `SHA256SUMS` | their SHA-256 hashes |
 | `BUILDINFO` | commit, SDK release, image digest, SDK tarball hash, entrypoint hash, feed commits |
 | `packages.adb` | only with signing, see [Signed packages](#signed-packages) |
@@ -305,10 +367,11 @@ need the log. It also leaves the SDK's `apk`, `jsmin`, `po2lmo` and
 `luci.mk` in `dist/.tools/` so the packages can be re-checked later:
 
 ```sh
-node security-tests/verify_built_apk.js dist/25.12.4
+node security-tests/verify_built_apk.js dist/25.12.6
 ```
 
-**Other SDK releases.** 25.12.4 and 24.10.8 are pinned. For another release, add
+**Other SDK releases.** 25.12.6 and 24.10.8 are pinned, and 25.12.4, which
+built the releases up to 1.2.0. For another release, add
 its digest and SDK tarball line to the table in `sdk-build.sh` (the comment
 above the table shows how to get and cross-check both), or pass them for
 one build:
@@ -329,9 +392,9 @@ claim, build the release tag with the SDK release it was built with (its
 `BUILDINFO` says which), then compare:
 
 ```sh
-dev/build/sdk-build.sh 25.12.4 <tag>
-diff dist/25.12.4/SHA256SUMS /path/to/downloaded/SHA256SUMS && echo identical
-diff dist/25.12.4/BUILDINFO /path/to/downloaded/BUILDINFO && echo same inputs
+dev/build/sdk-build.sh 25.12.6 <tag>      # 1.2.0 and older: 25.12.4
+diff dist/25.12.6/SHA256SUMS /path/to/downloaded/SHA256SUMS && echo identical
+diff dist/25.12.6/BUILDINFO /path/to/downloaded/BUILDINFO && echo same inputs
 ```
 
 `BUILDINFO` differs only when the builds used different inputs, for
@@ -364,34 +427,58 @@ openssl ec -in ~/.config/vantage-signing/vantage.key.pem -pubout -out vantage-si
 sha256sum vantage-signing.pub.pem
 ```
 
-Build with the key; the script passes it to the SDK on standard input
-(never on the command line or in a mount), and `dist/<release>/` then also
-holds `packages.adb`, the index signed with that key. `BUILDINFO` records
-the public key's SHA-256.
+Build with the key: the packages are built and verified without it,
+then the index is signed in a second SDK container that has no network.
+The key goes to it on standard input (never on the command line or in a
+mount) and nothing else reads it. That container deletes the key after
+signing and checks the index before handing it out: the signature
+verifies with the public key, and the index lists exactly the packages,
+each with its hash. The public key is the committed one
+(`keys/vantage-signing.pem`); for another key, name its public half in
+`VANTAGE_SIGN_PUB`. `dist/<release>/` then also holds `packages.adb`, the
+index signed with that key, and `BUILDINFO` records the public key's
+SHA-256. `dev/build/sdk-build.sh --sign <release>` signs a
+`dist/<release>/` an earlier build left, and only a complete one; with
+`VANTAGE_SIGN_KEY=-` it takes the key on standard input.
 
 ```sh
-VANTAGE_SIGN_KEY=~/.config/vantage-signing/vantage.key.pem dev/build/sdk-build.sh 25.12.4 <tag>
+VANTAGE_SIGN_KEY=~/.config/vantage-signing/vantage.key.pem VANTAGE_SIGN_PUB=vantage-signing.pub.pem \
+  dev/build/sdk-build.sh 25.12.6 <tag>
 ```
 
+`VANTAGE_SIGN_PUB` names the public key the signature has to verify with.
+Leave it out only when the key is the one whose public half is committed
+as `keys/vantage-signing.pem` (the project's own releases, or your fork
+once your key is committed there): without it the signer checks against
+that file and refuses any other key.
+
 For 23.05/24.10 (opkg) use a usign key (`usign -G -s key-build -p
-key-build.pub`); the index is then `Packages` with `Packages.sig`, and
-`BUILDINFO` records the key's fingerprint. The 24.10 repository is signed
-this way, with the fingerprint given under [OpenWrt 24.10](#openwrt-2410).
+key-build.pub`, then `VANTAGE_SIGN_KEY=key-build
+VANTAGE_SIGN_PUB=key-build.pub`); the index is then `Packages` with
+`Packages.sig`, and `BUILDINFO` records the key's fingerprint. For 24.10
+the default public key is `keys/vantage-24.10.usign.pub`; 23.05 has no
+committed key and always needs `VANTAGE_SIGN_PUB`. The 24.10 repository
+is signed this way, with the key given under
+[OpenWrt 24.10](#openwrt-2410).
 
 In CI, both private keys are secrets of the GitHub environment
 `release-signing`: only a pushed `v*` tag can use it, and I approve each
-such run before the build sees the keys.
+such run. Only the job that signs is in that environment, on a machine
+of its own that has the packages as built and runs nothing the build
+produced; the build job has no secret. The key goes from the secret to
+the signing container's standard input, without a file.
 
-On the router, once: install the public key after checking its SHA-256
-against the published value:
+On the router, once: with the public key copied to `/tmp/vantage/` (made as
+in [step 1](#1-copy-the-files-to-the-router)), install it only if its SHA-256
+matches the published value:
 
 ```sh
-sha256sum /tmp/vantage-signing.pub.pem
-cp /tmp/vantage-signing.pub.pem /etc/apk/keys/vantage-signing.pem
+echo '<published SHA-256>  /tmp/vantage/vantage-signing.pub.pem' | sha256sum -c - &&
+cp /tmp/vantage/vantage-signing.pub.pem /etc/apk/keys/vantage-signing.pem
 ```
 
-Then, with the two packages and `packages.adb` copied to one directory
-(for example `/tmp/vantage/`), install without `--allow-untrusted`:
+Then, with the two packages and `packages.adb` copied to the same folder,
+install without `--allow-untrusted`:
 
 ```sh
 apk add --no-network --repository /tmp/vantage/packages.adb luci-theme-vantage luci-app-vantage
@@ -407,11 +494,23 @@ keeps working for unsigned builds.
 
 ### 1. Copy the files to the router
 
-From your computer:
+From your computer, make a folder only root can use, then copy the files
+into it:
 
 ```sh
-scp -O luci-theme-vantage-*.apk luci-app-vantage-*.apk SHA256SUMS root@192.0.2.1:/tmp/
+ssh root@192.0.2.1 'mkdir -m 700 /tmp/vantage' &&
+scp -O SHA256SUMS $(awk '/ luci-(theme|app)-vantage-[0-9].*\.apk$/ {print $2}' SHA256SUMS) root@192.0.2.1:/tmp/vantage/
 ```
+
+This copies the theme and the dashboard as `SHA256SUMS` lists them by name
+(the `[0-9]` after the name keeps the optional `luci-app-vantage-aps`,
+`luci-app-vantage-traffic` and `luci-app-vantage-tailscale` out),
+so an older download in the same folder stays behind.
+
+Files go in their own folder because `/tmp` is open to every process on the
+router, and installing turns signature checks off. If `mkdir` says the
+folder exists, look inside it. When it is a leftover of yours, remove it with
+`rm -r /tmp/vantage` and start again.
 
 `-O` makes scp use the classic SCP protocol. OpenWrt's SSH server
 (Dropbear) has no SFTP server, and OpenSSH 9.0 and later use SFTP unless
@@ -428,8 +527,8 @@ follows GitHub's redirects over HTTPS). Take the tag and file names from
 the release page:
 
 ```sh
-cd /tmp
-BASE='https://github.com/anothaDev/luci-theme-vantage/releases/download/<tag>'
+mkdir -m 700 /tmp/vantage && cd /tmp/vantage &&
+BASE='https://github.com/anothaDev/luci-theme-vantage/releases/download/<tag>' &&
 for f in SHA256SUMS luci-theme-vantage-<version>.apk luci-app-vantage-<version>.apk; do
 	wget -O "$f" "$BASE/$f" || break
 done
@@ -439,7 +538,7 @@ done
 
 ```sh
 ssh root@192.0.2.1
-cd /tmp
+cd /tmp/vantage
 sha256sum -c SHA256SUMS
 ```
 
@@ -448,30 +547,31 @@ language packages), check just those (`sha256sum -c` fails for files that
 are listed but missing):
 
 ```sh
-grep -E 'luci-(theme|app)-vantage-' SHA256SUMS | sha256sum -c
+grep -E 'luci-(theme|app)-vantage-[0-9]' SHA256SUMS | sha256sum -c
 ```
 
-Continue only when every file says `OK`.
+Continue only when every file says `OK`. This catches a damaged or incomplete
+copy, not a tampered release ([why](#from-a-github-release)).
 
 ### 3. Install
 
 Both packages:
 
 ```sh
-apk add --no-network --allow-untrusted /tmp/luci-theme-vantage-*.apk /tmp/luci-app-vantage-*.apk
+apk add --no-network --allow-untrusted /tmp/vantage/luci-theme-vantage-[0-9]*.apk /tmp/vantage/luci-app-vantage-[0-9]*.apk
 ```
 
 Theme only:
 
 ```sh
-apk add --no-network --allow-untrusted /tmp/luci-theme-vantage-*.apk
+apk add --no-network --allow-untrusted /tmp/vantage/luci-theme-vantage-[0-9]*.apk
 ```
 
 Dashboard only (works under Bootstrap or any other theme; installed with
 the theme, the dashboard shows only while Vantage is the selected theme):
 
 ```sh
-apk add --no-network --allow-untrusted /tmp/luci-app-vantage-*.apk
+apk add --no-network --allow-untrusted /tmp/vantage/luci-app-vantage-[0-9]*.apk
 ```
 
 **Why `--allow-untrusted`?** On OpenWrt 25.12, apk only installs packages
@@ -480,8 +580,11 @@ Vantage is not part of OpenWrt and its packages are not signed, so apk
 refuses them (`UNTRUSTED signature`) unless you pass this flag. It turns off
 signature checking for that command, which means:
 
-- The hash check in step 2 is the only thing that tells you the files are
-  the ones you meant to install. Do not skip it.
+- The hash check in step 2 is the only check left, and it only finds a
+  damaged or incomplete copy: `SHA256SUMS` comes from the same place as the
+  packages, so it can't show a release wasn't tampered with. Do not skip
+  it, and use the [signed repository](#signed-repository) for that
+  protection.
 - The flag covers everything that command installs, including anything
   apk would fetch from your package feeds in the same run. `--no-network`
   prevents that: apk installs only the named files and fails instead of
@@ -490,8 +593,8 @@ signature checking for that command, which means:
   `rpcd-mod-iwinfo` (unusual on a standard image), install it with a
   normal, signature-checked `apk update && apk add <package>`, then repeat
   the `--no-network` command.
-- The globs match every version in `/tmp`. Keep only one version of each
-  package there, or name the files exactly.
+- The globs match every version in the folder. Keep only one version of
+  each package there, or name the files exactly.
 - A maintainer who publishes a signed index lets you skip
   `--allow-untrusted` altogether; see [Signed packages](#signed-packages).
 
@@ -504,7 +607,7 @@ apk list --installed | grep vantage
 ### 4. Clean up and log in again
 
 ```sh
-rm -f /tmp/luci-theme-vantage-*.apk /tmp/luci-app-vantage-*.apk /tmp/SHA256SUMS
+rm -r /tmp/vantage
 ```
 
 In the browser, **log out and log in again** (or close the LuCI tab and open
@@ -519,24 +622,315 @@ a new one, then log in). Two reasons:
 
 | | `luci-theme-vantage` | `luci-app-vantage` |
 |---|---|---|
-| Files | `/www/luci-static/vantage/` (CSS, icons, logo), `/www/luci-static/resources/menu-vantage.js`, `/www/luci-static/resources/vantage-theme/`, `/usr/share/ucode/luci/template/themes/vantage/` | `/www/luci-static/resources/view/vantage/`, `/www/luci-static/resources/vantage/`, `/usr/share/luci/menu.d/zz-luci-app-vantage.json`, `/usr/share/rpcd/acl.d/luci-app-vantage.json`, `/etc/config/vantage` |
-| Configuration | Registers the theme as `luci.themes.Vantage`. Makes it the active theme (`luci.main.mediaurlbase=/luci-static/vantage`) **only on a first install**, never on an upgrade or reinstall. | None besides its own `/etc/config/vantage` (client names). |
+| Files | `/www/luci-static/vantage/` (CSS, icons, logo), `/www/luci-static/resources/menu-vantage.js`, `/www/luci-static/resources/vantage-theme/`, `/usr/share/ucode/luci/template/themes/vantage/` | `/www/luci-static/resources/view/vantage/`, `/www/luci-static/resources/vantage/`, `/usr/share/luci/menu.d/zz-luci-app-vantage.json`, `/usr/share/rpcd/acl.d/luci-app-vantage.json`, `/usr/libexec/rpcd/luci.vantage.ports`, `/etc/config/vantage` |
+| Configuration | Registers the theme as `luci.themes.Vantage`. Makes it the active theme (`luci.main.mediaurlbase=/luci-static/vantage`) **only on a first install**, never on an upgrade or reinstall. Adds `/etc/config/vantage_theme` (Appearance, and the dashboard's layout and chart style) and the rpcd group `luci-theme-vantage`. | None besides its own `/etc/config/vantage` (client names, which clients' weak signal is not warned about, and names for ports). |
 | Menu | – | Adds **Dashboard** (`admin/dashboard`) as the first menu entry, so it is the page LuCI opens after login. Status → Overview is unchanged. With `luci-mod-dashboard` also installed, which uses the same entry, Dashboard opens Vantage's and LuCI's moves to Status → Dashboard. With the Vantage theme installed but not selected, Dashboard opens LuCI's own page instead (see [Switch themes](#switch-themes)). |
 | After install | Clears LuCI's caches (`/tmp/luci-indexcache.*`, `/tmp/luci-modulecache/`) and reloads rpcd. | Same. |
 
 Nothing else changes. Neither package adds a service, cron job or init
 script, and neither touches network, wireless, firewall, DHCP or password
-settings. The dashboard only reads status. Its one write is a name you give
-a device, stored in `/etc/config/vantage`.
+settings. The dashboard only reads status. Its only writes are a name you
+give a device and its "Don't warn about its signal" mark, both stored in
+`/etc/config/vantage`, and an empty lock file in RAM
+(`/var/run/vantage-ports/lock`) where it reads a switch's counters.
 
 The dashboard's URL is `http://192.0.2.1/cgi-bin/luci/admin/dashboard`.
+
+### Other access points (optional)
+
+To see your other OpenWrt access points on the router's dashboard,
+install the add-on on the router **and** on each access point (both
+already run Vantage):
+
+```sh
+apk add luci-app-vantage-aps        # OpenWrt 25.12
+opkg install luci-app-vantage-aps   # OpenWrt 24.10
+```
+
+Then pair each access point once, under **Network → Access points**:
+
+1. On the router, **Add an access point** shows the router's code. Copy it.
+2. On the access point, **Let a router read this access point**, paste the
+   code, and copy the reply it shows.
+3. Back on the router, paste the reply and **Add**.
+
+What it needs:
+
+- **On the access point:** Dropbear, OpenWrt's default SSH server, running
+  and reachable from the router, with root login by key allowed (the
+  default); and an IPv4 address on its `lan` interface. The page says what
+  is missing.
+- **On the router:** `dbclient`, Dropbear's SSH client, which OpenWrt
+  ships with Dropbear.
+- **An address that stays, or DHCP from this router.** If the access
+  point's IPv4 address changes, the router finds it again by its MAC
+  address in its own DHCP leases and neighbour table, on the network it
+  was paired on; the page names that network beside the address
+  (`network lan`). A DHCP reservation avoids the question. Changing the
+  router's own subnet is such a change too: the network keeps its name,
+  and the access point is found at its new address. An access point
+  moved to another of the router's networks has to be paired again, and
+  so has one whose network you renamed or removed: the router looks on
+  the network of that name and on no other. A row that names no network
+  (its address was on none of the router's networks when it was paired)
+  is looked for only inside the subnet the pairing address is in.
+  Pairing again means **Remove** on the router, then adding the access
+  point with a new reply.
+- **After a firmware upgrade,** install the add-on again on the upgraded
+  device, as with the other Vantage packages (see
+  [Upgrading OpenWrt itself](#upgrading-openwrt-itself)). The pairing
+  itself survives the upgrade. Until then the router shows that the
+  add-on is not installed on that access point.
+
+Its own translation is a package of its own:
+`luci-i18n-vantage-aps-<lang>` (for example `luci-i18n-vantage-aps-zh-cn`).
+
+What pairing changes. On the access point, one line in
+`/etc/dropbear/authorized_keys`, for the router's own key and limited to a
+read-only report: that key cannot open a shell, run anything else or
+forward ports. That holds on every SSH listener that leaves a key its
+own command. Dropbear runs a listener's own command (`ForceCommand` in
+`/etc/config/dropbear`) in place of a key's, so the add-on lets no
+router in while any listener that takes root has one, and its page
+warns when one is added after routers were let in: remove the command
+or revoke the routers, then restart Dropbear (`service dropbear
+restart`) so that a session already open there ends too. The add-on
+looks at the Dropbear instances OpenWrt's service manager runs; one
+started some other way it cannot see. On the router, its key and the paired access points in
+`/etc/vantage/` (kept on sysupgrade), and a service, `vantage-collector`,
+that runs only while an access point is paired and logs in to the access
+points only while a dashboard or this page is open. Until you pair, the
+add-on shares nothing and runs nothing. Its page needs the
+`luci-app-vantage-aps` permission, which only an administrator should
+have: whoever holds it can let a router read the device.
+
+Two things to know:
+
+- **A backup contains it.** `/etc/vantage/` is part of a configuration
+  backup (System → Backup / Flash Firmware), so such an archive holds the
+  key that reads every paired access point. Keep it as you would keep the
+  router's own SSH keys.
+- **Seeing the access points is a permission of its own.** An
+  administrator has it. A login you restricted to the dashboard
+  (`luci-app-vantage`) sees the dashboard without the access points;
+  add `luci-app-vantage-aps-view` to that login's `read` list in
+  `/etc/config/rpcd` to show them. Whoever holds that sees the access
+  points' clients, and each look makes the router log in to them.
+
+To unpair, **Remove** the access point on the router and **Revoke** the
+router on the access point. Revoke also cuts off a router that still has
+a connection open: from then on it gets no report. Two things can undo
+it. LuCI's own System → Administration → SSH-Keys page saves the whole
+key file, so a tab of that page opened before the Revoke puts the line
+back when it is saved afterwards: reload that page first. And restoring
+a configuration backup made before the Revoke restores the key file with
+it. Revoke, like the key's limits, counts only on an access point with a
+root password: without one, OpenWrt's Dropbear lets anyone on the
+network in as root with no key at all, unless password logins are
+turned off.
+
+If the page says this device's SSH keys cannot be read, the file
+(`/etc/dropbear/authorized_keys`) is damaged or larger than 256 KiB.
+LuCI's SSH-Keys page cannot open such a file either: shorten it over
+SSH. Until then the page cannot say which routers read the device, and
+pairing is off. If it says the router's list of access points cannot be
+read, `/etc/vantage/aps.json` was changed by hand or is damaged: put it
+right over SSH, or delete it and pair the access points again. The
+add-on never rewrites a list it cannot read whole.
+
+Before removing the add-on:
+
+- **From an access point:** revoke its routers first. Otherwise their
+  lines stay in `authorized_keys`; they can then only run a command that
+  is gone, but would work again if the add-on came back (and on an SSH
+  listener with a command of its own, they still run that command). Without the
+  add-on, delete them under System → Administration → SSH-Keys (the lines
+  ending in `vantage-router@<name>+<id>`).
+- **From a router:** revoke it on each access point, then delete its key
+  and list with `rm -r /etc/vantage`. Removing the package leaves that
+  folder, and every access point keeps accepting the key until it is
+  revoked there.
+
+### Per-device traffic (optional, experimental)
+
+On a router, a device that shares a port with others (behind a switch,
+or behind an access point that is not paired or not OpenWrt) has no
+traffic of its own on the dashboard: the port counts them together. This
+add-on counts it per device from the router's connection tracking and
+shows it in the Clients list and the device's details, marked "Through
+this router". It is experimental: reports of how it behaves on your
+router are welcome in
+[#110](https://github.com/anothaDev/luci-theme-vantage/issues/110).
+
+Install it on the router, the device that routes the traffic (on an
+access point that only bridges, there is nothing to count):
+
+```sh
+apk add luci-app-vantage-traffic        # OpenWrt 25.12
+opkg install luci-app-vantage-traffic   # OpenWrt 24.10
+```
+
+From release files, copy `luci-app-vantage-traffic-<version>.apk` with
+the others and install it the same way. Then reload the dashboard.
+
+What it counts and what it doesn't:
+
+- **Traffic through the router**: to and from the internet, to the router
+  itself, and between the router's networks. Not what devices of one
+  network send each other: the switch or the bridge passes that without
+  the router counting it. A device's own port, where it has one, and a
+  paired access point that has the device alone on a port count all of
+  it, so the dashboard shows their numbers first.
+- **Devices the router knows by address**, from its neighbour table: not
+  devices behind another router, and not an IPv6 address the neighbour
+  table has dropped.
+- Rates are averages between two reads, 5 s apart (30 s with Low-power
+  router).
+
+What it changes: nothing but its files
+(`/usr/libexec/rpcd/luci.vantage.traffic` and
+`/usr/share/rpcd/acl.d/luci-app-vantage-traffic.json`) and its counters'
+state in `/var/run/vantage-traffic`: RAM, readable by root alone, gone at
+a reboot (the counting then starts over). No firewall rule, no sysctl
+setting, no service, no config file, and nothing runs while no dashboard
+is open.
+
+What it costs: rpcd runs the plugin as a process of its own when a
+dashboard asks, and goes on answering LuCI meanwhile, so a read never
+holds LuCI up. A read takes the router's CPU for a moment: on a quad-core
+ARM access point about 0.4 s at 2,000 entries and 1.5 s at 8,000 (beyond
+about 12,500 entries the 2 s limit ends the read); on an x86 VM 22 ms at
+2,000 entries and 0.2 s at 16,384. It is shared by everyone
+looking, one at a time, every 5 s at most; a slow one makes the next wait
+ten times as long as it took, so the reads take about a tenth of one core at
+most, and the table is read for 2 s at most. Where connections come and
+go quickly a read costs a little more: the add-on keeps the connections
+that ended since the read before, and those of 64 KiB or more that ended
+in the last 150 s (16,384 at most), so that one a read missed does not
+count twice; on a desktop, 2,000 entries of which 80 end each second, a
+tenth of them large, take 30 ms a read instead of 22 ms. A smaller
+connection missed by two reads running can count twice, by less than
+64 KiB, for one step of the rate. `cat /proc/net/nf_conntrack
+| wc -l` tells how many entries your router has now;
+`dev/traffic/bench.uc` in the source measures what a read costs it
+(`bench.uc <dir> churn` with connections coming and going).
+
+Things that make the numbers low, which the device's details point out:
+
+- **Connection accounting switched off.** OpenWrt has it on
+  (`net.netfilter.nf_conntrack_acct=1` in
+  `/etc/sysctl.d/11-nf-conntrack.conf`); if someone switched it off,
+  nothing is counted and the details say so. The add-on never switches
+  it on.
+- **nlbwmon.** Where it runs (luci-app-nlbwmon, Bandwidth Monitor), it
+  resets these counters every time it reads them (every 30 s by
+  default), and what passed since the add-on's last read is lost. Use one
+  of the two; a longer `refresh_interval` in `/etc/config/nlbwmon` makes
+  the loss smaller.
+- **Hardware flow offloading** (Network → Firewall → Routing/NAT
+  Offloading). Many drivers don't count offloaded connections, so their
+  traffic may be missing; software flow offloading counts as usual.
+
+Its permission is its own: `luci-app-vantage-traffic`. An administrator
+has it; a login you restricted to the dashboard (`luci-app-vantage`) sees
+the dashboard as before. To show per-device traffic to that login, add
+`luci-app-vantage-traffic` to its `read` list in `/etc/config/rpcd`;
+whoever holds it sees how much each device sends and receives. Its
+translation is a package of its own, `luci-i18n-vantage-traffic-<lang>`
+(it translates the permission's description).
+
+To remove it:
+
+```sh
+apk del luci-app-vantage-traffic        # OpenWrt 25.12
+opkg remove luci-app-vantage-traffic    # OpenWrt 24.10
+```
+
+Where its translation is installed, name that package in the same
+command (`luci-i18n-vantage-traffic-<lang>`): neither package manager
+removes a package that another one still needs.
+
+Nothing stays behind on the router: the removal deletes
+`/var/run/vantage-traffic` and has rpcd let go of the plugin (a reload,
+as installing a LuCI package does); a read running at that moment can
+make the folder again, in RAM until the next reboot. A dashboard left
+open asks once a minute whether it is back, and no more once its page
+is reloaded.
+
+### Tailscale tile (optional)
+
+A tile with the router's Tailscale state, as tailscaled reports it: the
+devices online (this router first, then the others by name, each with
+its tailnet addresses), how many peers are online, Tailscale's health
+warnings, the router's home DERP region, the subnet routes it serves,
+the exit node it uses or whether it is offered as one, and the subnets
+other online devices route, each with the device's name
+([#194](https://github.com/anothaDev/luci-theme-vantage/issues/194);
+what they serve, whether or not this router accepts routes). Read-only: it has
+no button and no setting, and changes nothing of Tailscale's
+([#188](https://github.com/anothaDev/luci-theme-vantage/issues/188)).
+It needs Tailscale running on the router (OpenWrt's `tailscale`
+package, or any tailscaled at its default socket); it does not install
+it.
+
+```sh
+apk add luci-app-vantage-tailscale        # OpenWrt 25.12
+opkg install luci-app-vantage-tailscale   # OpenWrt 24.10
+```
+
+From release files, copy `luci-app-vantage-tailscale-<version>.apk` with
+the others and install it the same way. Then reload the dashboard.
+
+How it reads: a small service, `vantage-tailnet`, runs as root, as
+OpenWrt's other services do. Over tailscaled's socket root could change
+Tailscale; the service sends one request, the status, and nothing else,
+and nothing a dashboard sends reaches tailscaled. While a dashboard
+shows the tile it asks tailscaled for its status every 10 s, on its socket
+(`/var/run/tailscale/tailscaled.sock`, without starting the `tailscale`
+program), and answers the dashboard from memory; a minute after the
+last dashboard is closed it stops asking. It passes on names (one DNS
+label each), addresses, routes, a region code and counts, never the
+login link, keys, endpoints, owners or the text of the warnings. It
+reads 1 MiB of tailscaled's answer at most (a tailnet of several hundred
+devices) and waits 1.5 s at most; the tile says so when that was not
+enough, when tailscaled is not running, logged out or stopped.
+
+What it installs: the service (`/usr/libexec/vantage/tailnet`,
+`/usr/share/ucode/vantage/tailnet.uc`, `/etc/init.d/vantage-tailnet`)
+and the tile's permission
+(`/usr/share/rpcd/acl.d/vantage-tile-tailnet.json`). The tile is there
+right after the install, without a reboot. It writes no file and keeps
+no state.
+
+Its permission is its own: `vantage-tile-tailnet`. An administrator has
+it; to show the tile to a login you restricted to the dashboard, add
+`vantage-tile-tailnet` to its `read` list in `/etc/config/rpcd`; whoever
+holds it sees the tailnet's devices and addresses. Its translation is a
+package of its own, `luci-i18n-vantage-tailscale-<lang>`.
+
+To remove it:
+
+```sh
+apk del luci-app-vantage-tailscale        # OpenWrt 25.12
+opkg remove luci-app-vantage-tailscale    # OpenWrt 24.10
+```
+
+Nothing stays behind: the removal stops the service, which takes its
+object with it, and has rpcd let go of its permission.
+
+A community package of the same name, built from source, has a page
+with Tailscale's settings as well. The two cannot be installed
+together: with this repository set up, an upgrade replaces the
+community package with this one, its page and service included.
 
 ## Switch themes
 
 In LuCI: **System → System → Language and Style → Design**, pick a theme,
 then **Save & Apply**. Vantage is listed as `Vantage`. The light / dark /
-auto switch in Vantage's top bar is a per-browser setting and doesn't
-change the router's configuration.
+auto switch in Vantage's top bar (Appearance, with the Text size and the
+login and network path backgrounds) is saved on the router for every browser, in
+`/etc/config/vantage_theme`, and so are the dashboard's layout and chart
+style; it doesn't touch any other configuration.
 
 From SSH:
 
@@ -557,12 +951,15 @@ dashboard shows under any theme.
 ## Languages
 
 Vantage's texts go through LuCI's translation system. A translation ships
-as up to two small packages per language, one for each Vantage package:
+as small packages per language, one for each Vantage package you have:
 
 | Package | Translates |
 |---|---|
 | `luci-i18n-vantage-<lang>` | the dashboard (`luci-app-vantage`) |
 | `luci-i18n-vantage-theme-<lang>` | the theme (`luci-theme-vantage`) |
+| `luci-i18n-vantage-aps-<lang>` | the access points add-on (`luci-app-vantage-aps`) |
+| `luci-i18n-vantage-traffic-<lang>` | the traffic add-on (`luci-app-vantage-traffic`) |
+| `luci-i18n-vantage-tailscale-<lang>` | the Tailscale tile (`luci-app-vantage-tailscale`) |
 
 `<lang>` is LuCI's language suffix, the same as in OpenWrt's own
 `luci-i18n-base-<lang>`: for example `de`, `fr`, `pt-br`, or `zh-cn` for
@@ -582,7 +979,7 @@ to the two packages and listed in the same `SHA256SUMS`. Check, copy and
 install them like the others, for example:
 
 ```sh
-apk add --no-network --allow-untrusted /tmp/luci-i18n-vantage-zh-cn-*.apk /tmp/luci-i18n-vantage-theme-zh-cn-*.apk
+apk add --no-network --allow-untrusted /tmp/vantage/luci-i18n-vantage-zh-cn-*.apk /tmp/vantage/luci-i18n-vantage-theme-zh-cn-*.apk
 ```
 
 For LuCI's own pages in the same language, install OpenWrt's
@@ -593,11 +990,11 @@ Then choose the language in LuCI: **System → System → Language and Style
 language. Installing a language package adds its language to that list.
 
 A language package contains only the compiled catalogue
-(`/usr/lib/lua/luci/i18n/vantage.<lang>.lmo` or
-`vantage-theme.<lang>.lmo`) and a first-boot script that registers the
+(`/usr/lib/lua/luci/i18n/vantage.<lang>.lmo`, or `vantage-theme`,
+`vantage-aps`, `vantage-traffic` or `vantage-tailscale` in that name) and a first-boot script that registers the
 language (`luci.languages.<lang>`). Texts that are not translated yet stay
 in English. `apk upgrade` upgrades installed language packages with the
-rest; with files, install the new language packages together with the new
+rest; if you upgrade by package name, name them too; with files, install the new language packages together with the new
 packages. To remove a translation, `apk del` its packages; when you
 uninstall Vantage, name its language packages too.
 
@@ -611,21 +1008,30 @@ With the [signed repository](#signed-repository):
 apk update && apk upgrade luci-theme-vantage luci-app-vantage
 ```
 
+With the access points add-on, name `luci-app-vantage-aps` as well, here
+and in the commands below, on the router and on every access point; with
+per-device traffic, `luci-app-vantage-traffic` on the router; with the
+Tailscale tile, `luci-app-vantage-tailscale`.
+
 (If you first installed from files, run
 `apk add luci-theme-vantage luci-app-vantage` once instead; see
 [Switching from a file install](#signed-repository).)
 
-With files: get the newer ones, check their hashes as above, copy them to `/tmp`, then:
+With files: get the newer ones, check their hashes as above, copy them to
+`/tmp/vantage` as in [step 1](#1-copy-the-files-to-the-router), then:
 
 ```sh
-apk add --no-network --allow-untrusted /tmp/luci-theme-vantage-*.apk /tmp/luci-app-vantage-*.apk
+apk add --no-network --allow-untrusted /tmp/vantage/luci-theme-vantage-[0-9]*.apk /tmp/vantage/luci-app-vantage-[0-9]*.apk
 ```
 
 apk replaces the installed version. Your theme choice is kept (the
-upgrade never selects a theme), and so are your device names: when
-`/etc/config/vantage` has been changed, apk keeps your file and saves the
-packaged one next to it as `/etc/config/vantage.apk-new`, which you can
-delete. Log out and in once after upgrading.
+upgrade never selects a theme), and so are your device names in
+`/etc/config/vantage` and your Appearance in `/etc/config/vantage_theme`.
+The packaged copy that apk saves next to a changed file
+(`vantage.apk-new`, `vantage_theme.apk-new`; on 24.10 opkg's
+`vantage-opkg`, `vantage_theme-opkg`) holds no setting, and since 1.2.0
+the install removes it. opkg may print a harmless error line about it.
+Log out and in once after upgrading.
 
 ### Downgrade
 
@@ -638,12 +1044,15 @@ switches LuCI to Bootstrap, and the reinstall selects Vantage again.
 ### Uninstall
 
 ```sh
-apk del luci-app-vantage luci-theme-vantage
+apk del luci-app-vantage luci-theme-vantage        # OpenWrt 25.12
+opkg remove luci-app-vantage luci-theme-vantage    # OpenWrt 24.10
 ```
 
 Or name just one of them, and add any installed language packages
 (`apk list --installed | grep vantage` shows them, e.g.
-`luci-i18n-vantage-zh-cn`). What happens:
+`luci-i18n-vantage-zh-cn`) and the optional `luci-app-vantage-aps`
+(revoke its routers first, see [Other access points](#other-access-points-optional)),
+`luci-app-vantage-traffic` and `luci-app-vantage-tailscale`. What happens:
 
 - **Theme:** if Vantage is the active theme, LuCI switches to Bootstrap (or,
   when Bootstrap isn't installed, to another installed theme), and the
@@ -654,14 +1063,31 @@ Or name just one of them, and add any installed language packages
   Overview after login again. If you named devices, apk leaves your
   modified `/etc/config/vantage` in place; delete it with
   `rm /etc/config/vantage` if you don't want to keep it.
+- **Appearance:** a saved `/etc/config/vantage_theme` stays behind the same
+  way; `rm /etc/config/vantage_theme` removes it.
+  The login page's switch, `luci.main.vantage_https`, is removed with the
+  theme.
+- **Signing key and repository:** these stay, so your router keeps trusting
+  the project's key and any package it signs. Unless you plan to reinstall,
+  remove them, using the lines for your version:
+
+```sh
+# OpenWrt 25.12
+rm /etc/apk/keys/vantage-signing.pem
+sed -i '/anothadev\.github\.io\/luci-theme-vantage/d' /etc/apk/repositories.d/customfeeds.list
+
+# OpenWrt 24.10
+rm /etc/opkg/keys/297430484082d03d
+sed -i '/anothadev\.github\.io\/luci-theme-vantage/d' /etc/opkg/customfeeds.conf
+```
 
 Log out and in afterwards to refresh the menu.
 
 ### Keep your device names
 
 Device names live in `/etc/config/vantage` and nowhere else. LuCI's backup
-(**System → Backup / Flash Firmware → Generate archive**) includes it. To
-copy just that file:
+(**System → Backup / Flash Firmware → Generate archive**) includes it, and
+`/etc/config/vantage_theme` with your Appearance. To copy just that file:
 
 ```sh
 scp -O root@192.0.2.1:/etc/config/vantage ./vantage.config        # back up
@@ -716,11 +1142,11 @@ echo 'src-link vantage /path/to/luci-theme-vantage' >> feeds.conf
 
 ### ImageBuilder
 
-With a 25.12 ImageBuilder, copy the two `.apk` files into its `packages/`
+With a 25.12 ImageBuilder, copy the theme's and the dashboard's `.apk` files into its `packages/`
 directory and name them in `PACKAGES`:
 
 ```sh
-cp /path/to/luci-theme-vantage-*.apk /path/to/luci-app-vantage-*.apk packages/
+cp /path/to/luci-theme-vantage-[0-9]*.apk /path/to/luci-app-vantage-[0-9]*.apk packages/
 make image PROFILE=<your-profile> PACKAGES="luci luci-theme-vantage luci-app-vantage"
 ```
 
@@ -797,6 +1223,16 @@ uci commit luci
   `write` list. Without that, the dashboard works but offers no rename
   button. Names from reverse DNS need `luci-app-vantage-rdns` in the `read`
   list as well (see [Security notes](#security-notes) before you add it).
+  The paired access points need `luci-app-vantage-aps-view` there (see
+  [Other access points](#other-access-points-optional)), and per-device
+  traffic `luci-app-vantage-traffic` (see
+  [Per-device traffic](#per-device-traffic-optional-experimental)), and
+  the Tailscale tile `vantage-tile-tailnet` (see
+  [Tailscale tile](#tailscale-tile-optional)). The WireGuard
+  tile needs LuCI's own `luci-proto-wireguard` there, the group that
+  opens Status → WireGuard, and the UPnP tile `luci-app-upnp`, the group
+  that opens Services → UPnP IGD & PCP: Vantage grants nothing for
+  either.
 - The dashboard's radios and SSIDs come from the app's rpcd plugin
   (`/usr/share/rpcd/ucode/luci.vantage`). If they are missing, check that
   `ubus list luci.vantage` shows the object; `/etc/init.d/rpcd reload`
@@ -846,6 +1282,42 @@ Status → Channel Analysis is a stock LuCI page. Its scan takes each radio
 off its channel for a moment, so clients may notice a short hiccup while the
 page is open. The Vantage dashboard never scans.
 
+### No login works after installing the dashboard
+
+Seen on vendor firmware with an older ucode (the one OpenWrt 23.05 has),
+with netlink modules taken from another distribution's feed, on Vantage
+1.1.1 and older: the dashboard's rpcd plugin could not load them, and
+rpcd went down with it, so LuCI refused every login (#134). From 1.2.0
+on the plugin fails without touching LuCI. To get LuCI back over SSH,
+remove the dashboard and restart rpcd:
+
+```sh
+apk del luci-app-vantage        # 24.10 and older: opkg remove luci-app-vantage
+/etc/init.d/rpcd restart
+```
+
+OpenWrt 24.10 and 25.12 with their own packages are not affected.
+
+### The login page moves from http:// to https://
+
+Opened over plain HTTP, the login page looks whether the router's HTTPS
+port answers with a certificate the browser accepts, and moves there if
+it does, so that the password is not typed over plain HTTP where HTTPS
+works. LuCI's base login page, the one themes without their own use,
+does the same; Bootstrap's does not. It happens only where the browser
+trusts the certificate or has stored an exception for it, and it is not
+`uhttpd`'s `redirect_https`, which forces every request. To stay on HTTP
+all the same:
+
+```sh
+uci set luci.main.vantage_https='stay'
+uci commit luci
+```
+
+`uci delete luci.main.vantage_https` and `uci commit luci` bring the move
+back. The switch sits in LuCI's own config on purpose: a login that may
+only save Vantage's Appearance cannot set it.
+
 ### Get back to Bootstrap from SSH
 
 If the web interface is unusable, switch the theme without it:
@@ -862,36 +1334,109 @@ Then reload the page. To remove Vantage entirely, see
 
 - **What the dashboard may do.** Its rpcd permissions (ACL) are read-only:
   system, network, radio and station status, host hints, mDNS,
-  `/proc/stat` and the link state of a swconfig switch's ports. It cannot
+  `/proc/stat`, the kernel's route to the internet and the link state of a
+  swconfig switch's ports. It cannot
   run commands; for that link state LuCI's own method runs `swconfig dev
-  <switch> show`, read-only. Its only write permission, in a
-  separate group (`luci-app-vantage-names`), is the plugin method
-  `luci.vantage set_alias`, which checks each name on the device and
-  writes nothing but `/etc/config/vantage` (at most 512 names). Details
-  in the README's [Security](../README.md#security) section.
+  <switch> show`, read-only. One program it starts itself, for a
+  switch's own port counters: `/usr/sbin/ethtool -S <port>`, where
+  `ethtool` is installed, for each of the device's own DSA ports that
+  has a link, by its kernel name, or on a device with a swconfig switch `/sbin/swconfig dev
+  <switch> port <number> get mib` for its WAN port, in a process of
+  rpcd's own (the plugin `luci.vantage.ports`, which takes nothing from
+  the caller). Its only write permission, in a
+  separate group (`luci-app-vantage-names`), is the plugin methods
+  `luci.vantage set_alias`, `set_port` and `set_quiet`, which check each
+  name, station and port device on the device and write nothing but
+  `/etc/config/vantage` (at most 512 station names, 64 port names and 512
+  stations set not to warn about their signal). Details
+  in the [spec](SPEC.md#6-security-requirements).
+- **The access point add-on.** `luci-app-vantage-aps` is the one Vantage
+  package that does more than read, behind its own permission group
+  (`luci-app-vantage-aps`, for administrators): it creates the router's
+  SSH key, keeps the paired access points in `/etc/vantage`, runs the
+  collector service, and on an access point adds or removes a router's
+  key in `/etc/dropbear/authorized_keys`, each limited to a read-only
+  report. The reports of the paired access points are behind a second
+  group, `luci-app-vantage-aps-view`: asking for them makes the router's
+  collector log in to those access points, so the dashboard's own
+  permission does not include it. See
+  [Other access points](#other-access-points-optional).
+- **Per-device traffic.** `luci-app-vantage-traffic` (optional,
+  experimental) reads the router's connection table and neighbour tables,
+  in a process rpcd runs for it, and writes nothing but its counters'
+  state in `/var/run/vantage-traffic`, readable by root alone. Its answer
+  holds a MAC address and byte counts per device, never the addresses
+  they talk to; the state also keeps each connection's addresses and
+  ports, as the kernel's own table does. It is a permission of
+  its own (`luci-app-vantage-traffic`), since it shows how much each
+  device sends and receives. See
+  [Per-device traffic](#per-device-traffic-optional-experimental).
+- **The Tailscale tile.** `luci-app-vantage-tailscale` (optional) runs a
+  service as root, as OpenWrt's other services run; it sends tailscaled
+  one request, its status, and nothing else, and passes on names,
+  addresses, routes and counts, never the login link or keys.
+  Whoever holds its permission (`vantage-tile-tailnet`) sees the
+  tailnet's devices and their addresses. See
+  [Tailscale tile](#tailscale-tile-optional).
+- **The theme's Appearance.** The theme's own permission group,
+  `luci-theme-vantage`, may write `/etc/config/vantage_theme` and nothing
+  else. It exists to save the colour mode, the Text size, the backgrounds, what shows next
+  to the logo, and the dashboard's layout and chart style for every browser, but it grants plain
+  `uci set`, so nothing limits option names or sizes when writing. The theme
+  and dashboard only use values that pass their checks when reading, so a bad
+  value can't reach the page, but a user with this group could fill the
+  router's storage. Give it only to users you trust that far. A user
+  without it keeps their picks in their own browser. rpcd grants groups at
+  login, and again to open logins when it reloads, as every LuCI package
+  install makes it do; a login that could have the group but doesn't yet
+  is asked to log in again. To let another user save, add the group to
+  their `list write` in `/etc/config/rpcd`.
 - **Wi-Fi keys.** The dashboard reads the wireless configuration through
   its own plugin method (`luci.vantage wireless`), which returns SSIDs,
   channels and the encryption mode but no Wi-Fi passwords, SAE passwords or
   RADIUS secrets. A restricted LuCI user who only has the dashboard cannot
   read the keys. (LuCI's own Status and Wireless pages grant more; check
   what else such a user has.)
+- **Dashboard history.** The graphs and recent station list (up to 32 MAC
+  addresses) stay in the browser tab's `sessionStorage`, so a reload keeps
+  them. Vantage's login page clears them, so logging out leaves nothing
+  behind. Under another theme they stay in that tab after logout until the
+  dashboard opens again, which ignores what another login left.
 - **Reverse DNS is a separate group.** `luci-app-vantage-rdns` grants
   `network.rrdns lookup`, whose caller may name the DNS server and port.
   A user who holds it can make the device send DNS queries to any host it
   can reach. Give it only to users you would trust with that; without it
   the dashboard simply shows no reverse-DNS names.
 - **The theme** adds nothing about the device to what logged-out visitors
-  see (the login page, error pages), and loads nothing from the internet.
+  see (the login page, error pages) except the router's hostname as the
+  login page's heading, as LuCI's Bootstrap does, and the HTTPS ports
+  that page may move to, as LuCI's base login page has them. It loads
+  nothing from the
+  internet unless you click **Check for updates** under Appearance: then
+  your browser reads the project's 24.10 package list on GitHub Pages,
+  without cookies or a referrer (browsers still send the address you
+  opened LuCI at, as the request's Origin), and shows only the version it
+  finds. Nothing is installed by it.
+  **Daily update check**, also under Appearance, lets a browser make
+  that same request by itself, at most once every 24 hours, while a
+  Vantage page is open and in view; a newer version then shows as a dot
+  on the gear. It is off unless you switch it on, and it is set per
+  browser, never saved on the router: each day's request shows GitHub
+  Pages the IP address of the computer you manage the router from, the
+  address you opened LuCI at (the request's Origin, as above) and when.
+  A list larger than 256 KiB is not read. Switching it off also forgets
+  what it found. The login page never asks.
   LuCI itself still puts its `L.env` script on those pages: the LuCI
   build on every page and, on "not found" pages, the tree of installed
   menu entries. That comes from LuCI's core templates, happens with every
   theme, and cannot be changed by a theme.
 - **Signed repository.** The [signed repository](#signed-repository) is
   the safest route: apk verifies the index signature and every package
-  hash itself. Check the key fingerprint before trusting the key.
+  hash itself. The install commands check the key's hash before trusting it.
 - **Unsigned packages.** Installing with `--allow-untrusted` means apk
-  doesn't check who made the files. Check the SHA-256 hashes every time,
-  keep `--no-network` on that command so nothing else is installed
+  doesn't check who made the files. Check the SHA-256 hashes every time to
+  catch a damaged copy; they can't show a release wasn't tampered with.
+  Keep `--no-network` on that command so nothing else is installed
   unchecked, and rebuild the release if you want independent proof of what
   it contains. With a [signed index](#signed-packages) apk checks the
   signature itself.
@@ -908,7 +1453,7 @@ Install the Vantage LuCI theme and dashboard on my OpenWrt router.
 
 Router:   root@192.0.2.1   (SSH; copy files with `scp -O`, the router has no SFTP)
 Packages: <folder on my computer, or the release page URL> with
-      luci-theme-vantage-*.apk, luci-app-vantage-*.apk and SHA256SUMS
+      luci-theme-vantage-<version>.apk, luci-app-vantage-<version>.apk and SHA256SUMS
 Install:  <both | theme only | dashboard only>
 
 Guide: docs/INSTALL.md in https://github.com/anothaDev/luci-theme-vantage
@@ -918,15 +1463,16 @@ Rules. Follow every one; if one gets in the way, stop and ask me.
 1. Check first, change nothing: run `cat /etc/openwrt_release` and
    `apk --version` on the router. Stop and tell me if DISTRIB_RELEASE does
    not start with 25.12 or apk is missing.
-2. Verify with `sha256sum -c` against SHA256SUMS on my computer, and again
-   on the router after copying to /tmp. Stop on any mismatch or missing
-   file. Never install a file whose hash you have not checked.
+2. Verify with `sha256sum -c` against SHA256SUMS on my computer. Make the
+   router's folder with `mkdir -m 700 /tmp/vantage` (stop if it exists), copy
+   into it, and verify again there. Stop on any mismatch or missing file.
+   Never install a file whose hash you have not checked.
 3. Before changing anything, back up LuCI's settings:
    `cp /etc/config/luci /tmp/luci.pre-vantage`, and copy that file to my
    computer with `scp -O`.
 4. Show me the exact install commands and wait for my "yes" before any
    `apk add` or `apk del`. Install only with
-   `apk add --no-network --allow-untrusted <exact /tmp paths of the Vantage files>`.
+   `apk add --no-network --allow-untrusted <exact /tmp/vantage paths of the Vantage files>`.
    If it reports a missing dependency (such as luci-base, rpcd or
    rpcd-mod-iwinfo), ask me, then install it with a plain `apk update && apk add <package>`
    without --allow-untrusted, and repeat the --no-network command.
@@ -934,8 +1480,9 @@ Rules. Follow every one; if one gets in the way, stop and ask me.
    firmware. Never change passwords, SSH keys, or the network, wireless,
    firewall or DHCP configuration. Do not run `uci set`/`uci commit`
    except the theme selection in the guide, and only if I ask for it.
-6. Delete only files you created in /tmp (the copied .apk files and
-   SHA256SUMS), by exact name. No `rm -r`, no deleting anything else.
+6. Delete only files you created in /tmp/vantage (the copied .apk files and
+   SHA256SUMS), by exact name, then `rmdir /tmp/vantage`. No `rm -r`, no
+   deleting anything else.
 7. If a command fails, stop and show me its output. Do not improvise
    fixes. To roll back: `apk del luci-app-vantage luci-theme-vantage`
    (LuCI switches back to Bootstrap by itself); restoring

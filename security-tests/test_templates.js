@@ -82,7 +82,7 @@ function environment(o) {
 			getenv: k => ({ PATH_INFO: '/' + o.path.join('/'), REQUEST_URI: '/cgi-bin/luci/' + o.path.join('/'),
 				HTTP_HOST: o.hostile ? HOSTILE : 'ap.example', HTTP_REFERER: o.hostile ? HOSTILE : null,
 				QUERY_STRING: o.hostile ? HOSTILE : '' })[k] ?? null,
-			formvalue: () => o.hostile ? HOSTILE : null,
+			formvalue: k => o.hostile ? HOSTILE : (o.form ?? {})[k] ?? null,
 			getcookie: () => null
 		},
 		ubus: {
@@ -100,16 +100,30 @@ function environment(o) {
 					return o.listen;
 				if (c === 'uhttpd' && s === 'main' && opt === 'listen_https')
 					return o.hostile ? [ '0.0.0.0:443', '[::]:8443', '0.0.0.0:0', '0.0.0.0:70000', HOSTILE, HOSTILE + ':1' ] : [ '0.0.0.0:443', '[::]:443' ];
+				/* the administrator's switch for the login page's move to HTTPS (#137) */
+				if (c === 'luci' && s === 'main' && opt === 'vantage_https')
+					return o.hostile ? HOSTILE : o.https ?? null;
+				/* Appearance saved for every browser (/etc/config/vantage_theme) */
+				if (c === 'vantage_theme' && s === 'appearance')
+					return o.hostile ? HOSTILE : (o.look || {})[opt] ?? null;
 				return null;
 			},
-			get_all: () => null,
-			foreach: () => {}
+			get_first: (c, t, opt) => {
+				calls.uci.push([ c, '@' + t, opt ].join('.'));
+				if (c === 'system' && t === 'system' && opt === 'hostname' && !o.noHostname)
+					return o.hostile ? SECRET.hostname + HOSTILE : SECRET.hostname;
+				return null;
+			},
+			get_all: (c, s) => (c === 'vantage_theme' && s === 'appearance' && !o.noSection) ? {} : null,
+			/* rpcd's logins: what a new login would be granted */
+			foreach: (c, t, fn) => { if (c === 'rpcd' && t === 'login') for (const s of o.logins || []) fn(s); }
 		},
 		ctx: {
 			path: o.path, request_path: o.path, request_args: [],
 			authsession: o.authed ? 'a'.repeat(32) : null,
 			authtoken: o.authed ? 'b'.repeat(32) : null,
-			authuser: o.authed ? 'root' : null
+			authuser: o.authed ? 'root' : null,
+			authacl: o.acl
 		},
 		version: {
 			distname: o.hostile ? SECRET.distname + HOSTILE : SECRET.distname,
@@ -145,7 +159,8 @@ function renderPage(o) {
 
 function renderLogin(o) {
 	const { env, calls } = environment(o);
-	const html = engine.render(THEME + '/sysauth', env, { duser: o.hostile ? 'root' + HOSTILE : 'root', fuser: o.fuser ?? null });
+	/* o.auth: what LuCI's authentication plugins add (auth_fields, auth_message, ...) */
+	const html = engine.render(THEME + '/sysauth', env, { duser: o.hostile ? 'root' + HOSTILE : 'root', fuser: o.fuser ?? null, ...(o.auth ?? {}) });
 	return { html, calls };
 }
 
@@ -280,7 +295,8 @@ test('header (logged in, 404): titled "Not found", not after the category LuCI r
 test('header: the contract hooks and script order are in place', () => {
 	const html = renderPage({ authed: true, path: ADMIN }).html;
 	const srcs = tokenize(html).tags.filter(t => t.name === 'script' && !t.close).map(t => (t.attrs.find(a => a[0] === 'src') || [])[1]).filter(Boolean);
-	assert.deepEqual(srcs, [ '/cgi-bin/luci/admin/translations/en', '/luci-static/resources/cbi.js' ], 'translations, then cbi.js (before core luci.js)');
+	assert.deepEqual(srcs, [ '/luci-static/vantage/text.js', '/cgi-bin/luci/admin/translations/en', '/luci-static/resources/cbi.js' ],
+		'the theme\'s Text size script with its stylesheet, then translations, then cbi.js (before core luci.js)');
 	assert.ok(html.indexOf('id="maincontent"') > 0 && !/<\/main>[\s\S]*<div id="view">/.test(html), '#view lands inside #maincontent');
 	assert.ok(!/id="view"/.test(engine.render(THEME + '/header', environment({ authed: true, path: ADMIN }).env, { blank_page: false })), 'the theme never emits #view');
 	/* SubstituteVersion (luci.mk) adds ?v= only to "{{ media }}/x.css" / "{{ resource }}/x.js" */
@@ -291,21 +307,192 @@ test('header: the contract hooks and script order are in place', () => {
 	}
 });
 
-test('login: fuser is never echoed, hostile inputs change no markup, nothing about the device', () => {
+test('login: fuser is never echoed, hostile inputs change no markup, the hostname and nothing else about the device', () => {
 	const good = renderLogin({ path: ADMIN, fuser: 'root' });
 	const evil = renderLogin({ path: EVIL_PATH, hostile: true, fuser: HOSTILE + 'FUSER-MARK' });
 	assert.deepEqual(skeleton(evil.html), skeleton(good.html), 'login markup skeleton changed');
 	assertNoPayload(evil.html, 'login');
 	assert.ok(!evil.html.includes('FUSER-MARK'), 'fuser echoed');
-	assertNoSecrets(evil.html, 'login');
-	assertNoSecrets(good.html, 'login');
+	/* the hostname is the heading, encoded; nothing else about the device */
+	const notHost = html => { for (const [ k, v ] of Object.entries(SECRET)) if (k !== 'hostname') assert.ok(!html.includes(v), `login: ${k} (${v}) leaked`); };
+	notHost(evil.html);
+	notHost(good.html);
+	assert.match(good.html, /<h1 class="vt-login-title">SECRET-HOSTNAME<\/h1>/, 'the hostname is the heading');
+	assert.equal(good.html.split(SECRET.hostname).length - 1, 1, 'the hostname once');
+	assert.match(evil.html, /<h1 class="vt-login-title">SECRET-HOSTNAME&#34;&#62;&#60;script&#62;/, 'a hostile hostname is encoded');
+	assert.match(renderLogin({ path: ADMIN, noHostname: true }).html, /<h1 class="vt-login-title">Authorization Required<\/h1>/, 'none: as before');
 	assert.deepEqual(evil.calls.ubus, [], 'login page called ubus');
-	assert.deepEqual(evil.calls.uci, [ 'uhttpd.main.listen_https' ], 'login page read more than the HTTPS ports');
+	assert.deepEqual(evil.calls.uci, [ 'uhttpd.main.listen_https', 'luci.main.vantage_https', 'vantage_theme.appearance.theme', 'vantage_theme.appearance.login', 'vantage_theme.appearance.power', 'vantage_theme.appearance.unfocused', 'vantage_theme.appearance.text', 'system.@system.hostname' ],
+		'login page read more than the HTTPS ports, the switch for the move to them, the Appearance saved for every browser and the hostname');
 	assert.match(evil.html, /role="alert">Invalid username and\/or password! Please try again\.</, 'generic error for a failed login');
 	assert.ok(!renderLogin({ path: ADMIN }).html.includes('role="alert"'), 'no error before a login attempt');
 	assert.deepEqual(inlineScripts(evil.html), inlineScripts(good.html), 'login inline scripts depend on input');
 	for (const s of inlineScripts(evil.html))
 		assert.ok(!/443|SECRET|alert\(|luci-static/.test(s), 'login inline script carries data');
+});
+
+/* LuCI's authentication plugins (luci-plugin-2fa, after 25.12): the
+   dispatcher adds the plugin's fields and guidance, and auth_plugin once
+   the password was right */
+test('login with an authentication plugin: its fields, guidance and errors, encoded; its HTML and scripts as Bootstrap prints them', () => {
+	const otp = { name: 'luci_otp', type: 'text', label: 'One-Time Password', placeholder: '123456', inputmode: 'numeric', pattern: '[0-9]*', maxlength: 6, autocomplete: 'one-time-code', required: true };
+	const pending = { auth_fields: [ otp ], auth_message: 'Enter the code from your app.' };
+	const input = html => tokenize(html).tags.find(t => t.name === 'input' && t.attrs.some(a => a[0] === 'name' && a[1] === 'luci_otp'));
+
+	const first = renderLogin({ path: ADMIN, auth: pending }).html;
+	assert.deepEqual(Object.fromEntries(input(first).attrs.filter(a => a[0] !== 'class')), { id: 'luci_otp', type: 'text', name: 'luci_otp', placeholder: '123456',
+		inputmode: 'numeric', pattern: '[0-9]*', maxlength: '6', autocomplete: 'one-time-code', required: null }, 'the plugin\'s field');
+	assert.match(first, /<label class="vt-field" for="luci_otp">\s*<span class="vt-field-label">One-Time Password<\/span>/, 'labelled');
+	assert.match(first, /class="vt-login-info" role="status">Enter the code from your app\.</, 'guidance, not an error');
+	assert.ok(!first.includes('role="alert"'), 'no error before a login attempt');
+
+	const badPassword = renderLogin({ path: ADMIN, fuser: 'root', auth: pending }).html;
+	assert.match(badPassword, /role="alert">Invalid username and\/or password!/, 'a wrong password still says so');
+	assert.match(badPassword, /role="status">Enter the code/, 'with the guidance');
+
+	const right = { ...pending, auth_plugin: 'TOTP', auth_message: 'Invalid one-time password.' };
+	const wrongCode = renderLogin({ path: ADMIN, fuser: 'root', form: { luci_otp: '000000' }, auth: right }).html;
+	assert.match(wrongCode, /class="vt-login-error" role="alert">Invalid one-time password\.</, 'a wrong code is an error');
+	assert.ok(!wrongCode.includes('Invalid username'), 'not a wrong password');
+	assert.match(renderLogin({ path: ADMIN, fuser: 'root', auth: right }).html, /class="vt-login-info" role="status">Invalid one-time password\.</, 'no code sent yet: guidance');
+
+	const evil = renderLogin({ path: ADMIN, auth: { auth_message: HOSTILE, auth_fields: [ Object.fromEntries(Object.keys(otp).map(k => [ k, k === 'required' ? true : HOSTILE ])) ] } }).html;
+	const calm = renderLogin({ path: ADMIN, auth: { auth_message: 'x', auth_fields: [ Object.fromEntries(Object.keys(otp).map(k => [ k, k === 'required' ? true : 'x' ])) ] } }).html;
+	assertNoPayload(evil, 'login with a plugin');
+	assert.deepEqual(skeleton(evil), skeleton(calm), 'plugin values changed the markup');
+	/* a script path with markup in it stays an attribute value (LuCI also refuses quotes and <> there) */
+	const odd = renderLogin({ path: ADMIN, auth: { auth_assets: [ { type: 'script', src: '/luci-static/plugins/u/a.js"><x>' } ] } }).html;
+	assert.ok(odd.includes('src="/luci-static/plugins/u/a.js&#34;&#62;&#60;x&#62;"'), 'the script path encoded');
+	assert.ok(!odd.includes('<x>'));
+
+	const extra = renderLogin({ path: ADMIN, auth: { ...pending, auth_html: '<div class="cbi-value-description">Plugin UI</div>',
+		auth_assets: [ { type: 'script', src: '/luci-static/plugins/0123/ui.js' }, { type: 'style', src: '/luci-static/plugins/0123/ui.css' } ] } }).html;
+	assert.match(extra, /<div class="vt-login-plugin"><div class="cbi-value-description">Plugin UI<\/div><\/div>/, 'the plugin\'s own HTML');
+	assert.deepEqual(tokenize(extra).scripts.filter(x => x.attrs.some(a => a[0] === 'src')).map(x => x.attrs.find(a => a[0] === 'src')[1]),
+		[ '/luci-static/vantage/text.js', '/luci-static/vantage/login.js', '/luci-static/plugins/0123/ui.js' ], 'its scripts, the theme\'s two, and nothing else');
+
+	const plain = renderLogin({ path: ADMIN }).html;
+	assert.ok(!/luci_otp|vt-login-plugin|vt-login-info/.test(plain), 'without a plugin (24.10, 25.12): none of it');
+});
+
+test('Appearance saved for every browser: only values the theme knows reach the pages, as data attributes', () => {
+	const looks = html => Object.fromEntries(tokenize(html).tags.find(t => t.name === 'html').attrs.filter(a => /^data-vt-look-(theme|login|backdrop|brand)$/.test(a[0])));
+	const look = { theme: 'dark', login: 'stars', backdrop: 'none', brand: 'hostname' };
+	assert.deepEqual(looks(renderLogin({ path: ADMIN, look }).html), { 'data-vt-look-theme': 'dark', 'data-vt-look-login': 'stars' });
+	/* Low-power router: the login page draws no particles (login.js) */
+	const power = html => attrOf(html, 'html', 'data-vt-look-power');
+	assert.equal(power(renderLogin({ path: ADMIN, look: { power: 'low' } }).html), 'low');
+	assert.equal(power(renderPage({ path: ADMIN, authed: true, look: { power: 'low' } }).html), 'low');
+	for (const odd of [ HOSTILE, 'Low', ' low', 'on', '' ]) {
+		assert.equal(power(renderLogin({ path: ADMIN, look: { power: odd } }).html), '', `login power ${JSON.stringify(odd)}`);
+		assert.equal(power(renderPage({ path: ADMIN, authed: true, look: { power: odd } }).html), '', `header power ${JSON.stringify(odd)}`);
+	}
+	/* Motion when not in focus (#131): the login page's particles follow it (login.js) */
+	const unfocused = html => attrOf(html, 'html', 'data-vt-look-unfocused');
+	assert.equal(unfocused(renderLogin({ path: ADMIN, look: { unfocused: 'moving' } }).html), 'moving');
+	assert.equal(unfocused(renderPage({ path: ADMIN, authed: true, look: { unfocused: 'moving' } }).html), 'moving');
+	assert.equal(unfocused(renderPage({ path: ADMIN, look: { unfocused: 'moving' } }).html), '', 'not on a page without a login other than the login page');
+	for (const odd of [ HOSTILE, 'Moving', ' moving', 'on', '' ]) {
+		assert.equal(unfocused(renderLogin({ path: ADMIN, look: { unfocused: odd } }).html), '', `login unfocused ${JSON.stringify(odd)}`);
+		assert.equal(unfocused(renderPage({ path: ADMIN, authed: true, look: { unfocused: odd } }).html), '', `header unfocused ${JSON.stringify(odd)}`);
+	}
+	/* Speed units: the dashboard's traffic in bits or bytes; the login page has no use for it */
+	const units = html => attrOf(html, 'html', 'data-vt-look-units');
+	assert.equal(units(renderPage({ path: ADMIN, authed: true, look: { units: 'bytes' } }).html), 'bytes');
+	assert.equal(units(renderPage({ path: ADMIN, look: { units: 'bytes' } }).html), '', 'not on a page without a login');
+	assert.equal(units(renderLogin({ path: ADMIN, look: { units: 'bytes' } }).html), undefined, 'the login page does not carry it');
+	for (const odd of [ HOSTILE, 'Bytes', ' bytes', 'octets', '' ])
+		assert.equal(units(renderPage({ path: ADMIN, authed: true, look: { units: odd } }).html), '', `header units ${JSON.stringify(odd)}`);
+	/* Client rates (#178): how often the dashboard rates its clients; the login page has no use for it */
+	const rates = html => attrOf(html, 'html', 'data-vt-look-rates');
+	assert.equal(rates(renderPage({ path: ADMIN, authed: true, look: { rates: '2' } }).html), '2');
+	assert.equal(rates(renderPage({ path: ADMIN, look: { rates: '2' } }).html), '', 'not on a page without a login');
+	assert.equal(rates(renderLogin({ path: ADMIN, look: { rates: '2' } }).html), undefined, 'the login page does not carry it');
+	for (const odd of [ HOSTILE, '1', ' 2', '2s', '0.5', '' ])
+		assert.equal(rates(renderPage({ path: ADMIN, authed: true, look: { rates: odd } }).html), '', `header rates ${JSON.stringify(odd)}`);
+	/* Text size: one of four, on the login page too (the page is as large there as after it) */
+	const text = html => attrOf(html, 'html', 'data-vt-look-text');
+	for (const size of [ '100', '125', '150', '200' ]) {
+		assert.equal(text(renderPage({ path: ADMIN, authed: true, look: { text: size } }).html), size);
+		assert.equal(text(renderLogin({ path: ADMIN, look: { text: size } }).html), size, 'the login page carries it');
+	}
+	assert.equal(text(renderPage({ path: ADMIN, look: { text: '200' } }).html), '', 'not on a page without a login');
+	for (const odd of [ HOSTILE, '2', '175', ' 200', '200%', '1.5', '' ]) {
+		assert.equal(text(renderPage({ path: ADMIN, authed: true, look: { text: odd } }).html), '', `header text ${JSON.stringify(odd)}`);
+		assert.equal(text(renderLogin({ path: ADMIN, look: { text: odd } }).html), '', `login text ${JSON.stringify(odd)}`);
+	}
+	assert.deepEqual(looks(renderPage({ path: ADMIN, authed: true, look }).html),
+		{ 'data-vt-look-theme': 'dark', 'data-vt-look-login': 'stars', 'data-vt-look-backdrop': 'none', 'data-vt-look-brand': 'hostname' });
+	for (const odd of [ HOSTILE, 'Dark', ' dark', 'stars ', [ 'dark' ], {}, 1, '' ]) {
+		const o = { theme: odd, login: odd, backdrop: odd, brand: odd };
+		assert.deepEqual(looks(renderLogin({ path: ADMIN, look: o }).html), { 'data-vt-look-theme': '', 'data-vt-look-login': '' }, `login ${JSON.stringify(odd)}`);
+		assert.deepEqual(looks(renderPage({ path: ADMIN, authed: true, look: o }).html),
+			{ 'data-vt-look-theme': '', 'data-vt-look-login': '', 'data-vt-look-backdrop': '', 'data-vt-look-brand': '' }, `header ${JSON.stringify(odd)}`);
+	}
+	/* the dashboard's chart style and layouts: logged in only, in their form only */
+	const view = (html, n) => attrOf(html, 'html', 'data-vt-look-' + n);
+	const lay = { chart: 'log', layout_wide: 'hero:0:4 chart:0:2:h', layout_mid: 'default', layout_narrow_wired: 'sys:0:1' };
+	const mine = renderPage({ path: ADMIN, authed: true, look: lay }).html;
+	assert.equal(view(mine, 'chart'), 'log');
+	assert.equal(view(mine, 'layout'), 'wide=hero:0:4 chart:0:2:h;mid=default;narrow_wired=sys:0:1');
+	/* thirteen tiles at most: thirteen pass, fourteen (below) do not */
+	const thirteen = Array(13).fill('hero:0:1').join(' ');
+	assert.equal(view(renderPage({ path: ADMIN, authed: true, look: { layout_wide: thirteen } }).html, 'layout'), 'wide=' + thirteen);
+	for (const o of [ renderPage({ path: [ 'admin', 'x' ], authed: false, look: lay }).html ]) {
+		assert.equal(view(o, 'chart'), '', 'anonymous');
+		assert.equal(view(o, 'layout'), '', 'anonymous');
+	}
+	assert.ok(!/data-vt-look-(chart|layout)/.test(renderLogin({ path: ADMIN, look: lay }).html), 'the login page has no use for them');
+	/* the network path's form (#157): handed over like the chart style, and only a form the theme knows */
+	assert.equal(view(renderPage({ path: ADMIN, authed: true, look: { path: 'compact' } }).html, 'path'), 'compact');
+	assert.equal(view(renderPage({ path: ADMIN, authed: true, look: { path: 'full' } }).html, 'path'), 'full');
+	assert.equal(view(renderPage({ path: [ 'admin', 'x' ], authed: false, look: { path: 'compact' } }).html, 'path'), '', 'anonymous');
+	assert.ok(!/data-vt-look-path/.test(renderLogin({ path: ADMIN, look: { path: 'compact' } }).html), 'the login page has no use for it');
+	for (const odd of [ HOSTILE, 'Compact', ' compact', 'compact ', 'cards', 'compact"', [ 'compact' ], {}, 1, '' ])
+		assert.equal(view(renderPage({ path: ADMIN, authed: true, look: { path: odd } }).html, 'path'), '', `path ${JSON.stringify(odd)}`);
+	for (const odd of [ HOSTILE, 'hero:0:4;mid=x', 'hero:0:4"', 'Hero:0:4', 'hero:9:9', 'hero:0:4 ', ' hero:0:4', 'hero', 'default x',
+		Array(14).fill('hero:0:1').join(' '), 'x'.repeat(9) + ':0:1', [ 'hero:0:4' ], {}, 1, '' ]) {
+		const page = renderPage({ path: ADMIN, authed: true, look: { chart: odd, layout_wide: odd } }).html;
+		assert.equal(view(page, 'chart'), '', `chart ${JSON.stringify(odd)}`);
+		assert.equal(view(page, 'layout'), '', `layout ${JSON.stringify(odd)}`);
+	}
+	/* may this login save it: held now, granted at a new login, or not at all */
+	const save = o => attrOf(renderPage(Object.assign({ path: ADMIN, authed: true }, o)).html, 'html', 'data-vt-look-save');
+	const held = { 'access-group': { 'luci-theme-vantage': [ 'read', 'write' ] } };
+	const root = [ { username: 'root', read: [ '*' ], write: [ '*' ] } ];
+	assert.equal(save({ acl: held, logins: root }), 'yes');
+	assert.equal(save({ acl: { 'access-group': { 'luci-base': [ 'read', 'write' ] } }, logins: root }), 'relogin', 'a login from before the group');
+	/* a login's write list as rpcd reads it (session.c): a pattern in a list grants, one option
+	   that is no list grants nothing, and an exclusion that matches refuses whatever else is listed */
+	const none = { 'access-group': {} }, login = write => [ { username: 'root', write } ];
+	assert.equal(save({ acl: none, logins: login([ 'luci-*' ]) }), 'relogin', 'one pattern, as rpcd matches it');
+	assert.equal(save({ acl: none, logins: login('luci-*') }), 'no', 'rpcd reads a list only');
+	assert.equal(save({ acl: none, logins: login([ 'luci-app-*' ]) }), 'no');
+	for (const no of [ '!luci-theme-vantage', '! luci-theme-vantage', '!\tluci-theme-*', '!*' ]) {
+		assert.equal(save({ acl: none, logins: login([ '*', no ]) }), 'no', 'excluded beside a wildcard grant: ' + JSON.stringify(no));
+		assert.equal(save({ acl: none, logins: login([ no, '*' ]) }), 'no', 'in either order: ' + JSON.stringify(no));
+	}
+	for (const other of [ '!luci-app-vantage', '!', '! ', '!luci-theme-vantage-x' ])
+		assert.equal(save({ acl: none, logins: login([ '*', other ]) }), 'relogin', 'an exclusion of something else: ' + JSON.stringify(other));
+	assert.equal(save({ acl: none, logins: login([ '!luci-theme-vantage' ]) }), 'no', 'an exclusion alone grants nothing');
+	assert.equal(save({ acl: held, logins: login([ '*', '!luci-theme-vantage' ]) }), 'yes', 'what the login holds now is rpcd\'s own word');
+	/* several sections for one name: rpcd takes the one whose password matched, which the page
+	   cannot know, so only when each of them would grant; another name's sections do not count */
+	const grant = { username: 'root', write: [ 'luci-theme-*' ] };
+	assert.equal(save({ acl: none, logins: [ grant, { username: 'root', write: [ '*' ] } ] }), 'relogin', 'each would grant');
+	for (const other of [ { username: 'root', write: [ '*', '!luci-theme-vantage' ] }, { username: 'root', write: [ 'luci-app-*' ] }, { username: 'root', write: 'luci-*' }, { username: 'root' } ]) {
+		assert.equal(save({ acl: none, logins: [ grant, other ] }), 'no', 'one of them would not: ' + JSON.stringify(other));
+		assert.equal(save({ acl: none, logins: [ other, grant ] }), 'no', 'in either order: ' + JSON.stringify(other));
+	}
+	assert.equal(save({ acl: none, logins: [ grant, { username: 'admin', write: [ 'luci-app-*' ] }, { username: [ 'root' ], write: [] } ] }), 'relogin', 'only sections of this name');
+	assert.equal(save({ acl: none, logins: [] }), 'no', 'no section at all');
+	assert.equal(save({ acl: { 'access-group': {} }, logins: [ { username: 'admin', write: [ '*' ] } ] }), 'no', 'another user\'s grant');
+	assert.equal(save({ acl: { 'access-group': { 'luci-theme-vantage': [ 'read' ] } }, logins: [] }), 'no');
+	assert.equal(save({ acl: held, logins: root, noSection: true }), 'no', 'no section to save into');
+	assert.equal(attrOf(renderPage({ path: [ 'admin', 'x' ], authed: false, acl: held, logins: root }).html, 'html', 'data-vt-look-save'), 'no', 'anonymous');
+	/* the inline scripts stay data-free: they read the attributes */
+	assert.deepEqual(inlineScripts(renderLogin({ path: ADMIN, look }).html), inlineScripts(renderLogin({ path: ADMIN }).html));
+	assert.deepEqual(inlineScripts(renderPage({ path: ADMIN, authed: true, look: Object.assign({ path: 'compact' }, look, lay) }).html), inlineScripts(renderPage({ path: ADMIN, authed: true }).html));
 });
 
 test('login form: post back without action, contract field names and autocomplete', () => {
@@ -325,6 +512,21 @@ test('login form: post back without action, contract field names and autocomplet
 	assert.deepEqual(ports, [ 443, 8443, 1 ]);
 	assert.ok(ports.every(p => Number.isInteger(p) && p > 0 && p < 65536));
 	assert.equal(decode(attr(forms[0], 'data-https-probe')), '/luci-static/resources/icons/loading.svg');
+});
+
+test('login: luci.main.vantage_https \'stay\' hands the page no HTTPS port to move to; nothing else does (#137)', () => {
+	const ports = o => JSON.parse(decode(attrOf(renderLogin(Object.assign({ path: ADMIN }, o)).html, 'form', 'data-https-ports')));
+	assert.deepEqual(ports({}), [ 443 ], 'unset: the page may move, as before');
+	assert.deepEqual(ports({ https: 'stay' }), [], 'stay: no port, so the script has nowhere to go');
+	for (const https of [ 'Stay', ' stay', 'stay ', '1', 'off', 'switch', '', [ 'stay' ], { stay: 1 }, 0 ])
+		assert.deepEqual(ports({ https }), [ 443 ], `${JSON.stringify(https)} is not the switch`);
+	assert.deepEqual(ports({ hostile: true }), [ 443, 8443, 1 ], 'a hostile value neither');
+	/* the page is the same but for that list: the value itself is printed nowhere */
+	const strip = html => html.replace(/data-https-ports="[^"]*"/, '');
+	assert.equal(strip(renderLogin({ path: ADMIN, https: 'stay' }).html), strip(renderLogin({ path: ADMIN }).html));
+	/* and the switch is not in the config a login with the theme's group can write */
+	const acl = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'luci-theme-vantage/root/usr/share/rpcd/acl.d/luci-theme-vantage.json'), 'utf8'));
+	assert.deepEqual(acl['luci-theme-vantage'].write.uci, [ 'vantage_theme' ]);
 });
 
 test('login: odd uci and fuser values render without an exception and change no markup', () => {

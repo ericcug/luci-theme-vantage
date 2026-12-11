@@ -134,7 +134,7 @@ const ALL = {
 	mac: MAC,
 	alias: { name: 'My Laptop', icon: 'laptop' },
 	ips: [ '192.0.2.44' ],
-	rdns: { '192.0.2.44': 'laptop-dns.lan' },
+	rdns: { '192.0.2.44': { name: 'laptop-dns.lan', mac: '00:00:5e:00:53:10' } },
 	mdns: { '192.0.2.44': 'laptop-mdns.local' },
 	hint: { name: 'laptop-dhcp' },
 	wps: 'Laptop WPS',
@@ -186,5 +186,54 @@ test('resolve: address is the secondary line, icon from alias or guessed', () =>
 	/* an invalid alias is ignored, not shown */
 	assert.equal(names.resolve({ mac: MAC, alias: { name: 'x\u202e' }, wps: 'Fallback' }).source, 'wps');
 	/* rdns entries for addresses the station does not have do not apply */
-	assert.equal(names.resolve({ mac: MAC, ips: [ '192.0.2.1' ], rdns: { '192.0.2.44': 'other' } }).source, 'mac');
+	assert.equal(names.resolve({ mac: MAC, ips: [ '192.0.2.1' ], rdns: { '192.0.2.44': { name: 'other', mac: '00:00:5e:00:53:10' } } }).source, 'mac');
+});
+
+test('resolve: a reverse DNS answer names the client it was asked for, not the address\'s next holder', () => {
+	/* the printer had 192.0.2.44; the laptop has it now, with its own DHCP name */
+	const rdns = { '192.0.2.44': { name: 'printer.lan', mac: '00:00:5e:00:53:99' } };
+	const laptop = names.resolve({ mac: MAC, ips: [ '192.0.2.44' ], rdns, hint: { name: 'laptop' } });
+	assert.deepEqual([ laptop.source, laptop.name ], [ 'dhcp', 'laptop' ]);
+	assert.equal(names.resolve({ mac: MAC, ips: [ '192.0.2.44' ], rdns }).source, 'mac', 'and no name at all without one of its own');
+	const printer = names.resolve({ mac: '00-00-5E-00-53-99', ips: [ '192.0.2.44' ], rdns });
+	assert.deepEqual([ printer.source, printer.name ], [ 'dns', 'printer' ], 'its holder keeps it, however its MAC is spelled');
+	/* an answer without a holder (a bare name) is nobody's */
+	assert.equal(names.resolve({ mac: MAC, ips: [ '192.0.2.44' ], rdns: { '192.0.2.44': 'printer.lan' } }).source, 'mac');
+});
+
+test('quietSet: quiet sections only, normalised MACs, at most QUIET_MAX', () => {
+	const q = names.quietSet([
+		{ '.type': 'quiet', mac: '00-00-5E-00-53-21' },
+		{ '.type': 'client', mac: '00:00:5e:00:53:22', name: 'Named' },
+		{ '.type': 'quiet', mac: 'not a mac' },
+		{ '.type': 'quiet' }, null, 'x'
+	]);
+	assert.deepEqual(Object.keys(q), [ '00:00:5e:00:53:21' ]);
+	const many = [];
+	for (let i = 0; i < 600; i++) many.push({ '.type': 'quiet', mac: '02:00:5e:00:' + (i >> 8).toString(16).padStart(2, '0') + ':' + (i & 255).toString(16).padStart(2, '0') });
+	assert.equal(Object.keys(names.quietSet(many)).length, names.QUIET_MAX);
+	assert.equal(Object.keys(names.quietSet(null)).length, 0);
+});
+
+test('portMap: port sections only, a device name and a station\'s name, first wins, at most PORT_MAX', () => {
+	const p = names.portMap([
+		{ '.type': 'port', device: 'lan3', name: '  Upstairs   access point ', icon: 'ap' },
+		{ '.type': 'port', device: 'lan3', name: 'Second for lan3' },
+		{ '.type': 'port', device: 'lan4', name: 'Desk switch', icon: 'no-such-icon' },
+		{ '.type': 'port', device: 'eth0', name: 'Printer', icon: 'printer' },
+		{ '.type': 'port', device: 'lan 5', name: 'Space in the device' },
+		{ '.type': 'port', device: 'lan6', name: 'x'.repeat(49) },
+		{ '.type': 'port', device: 'lan7', name: '' },
+		{ '.type': 'port', name: 'No device' },
+		{ '.type': 'client', device: 'lan8', name: 'A client section' },
+		null, 'x'
+	]);
+	assert.deepEqual(Object.keys(p), [ 'lan3', 'lan4', 'eth0' ]);
+	assert.deepEqual(p.lan3, { name: 'Upstairs access point', icon: 'ap' }, 'checked as a station\'s name: spaces collapse');
+	assert.deepEqual(p.lan4, { name: 'Desk switch', icon: null }, 'an icon it does not know is none');
+	assert.equal(p.eth0.icon, 'printer', 'a station\'s icon');
+	const many = [];
+	for (let i = 0; i < 100; i++) many.push({ '.type': 'port', device: 'lan' + i, name: 'Port ' + i });
+	assert.equal(Object.keys(names.portMap(many)).length, names.PORT_MAX);
+	assert.equal(Object.keys(names.portMap(null)).length, 0);
 });
