@@ -265,9 +265,11 @@ var METHODS = {
 		});
 		var side = extra.length || h.sides.length;
 		/* the other lines, then the upstream networks under a label of their own */
-		h.linesEl = side ? E('div', { 'class': 'vt-lines' }, h.lines.map(function(ln) { return ln.el; }).concat(h.sides.length ? [
+		h.linesEl = extra.length ? E('div', { 'class': 'vt-lines' }, h.lines.map(function(ln) { return ln.el; })) : null;
+		/* a row of their own under the lines: the total stays between the lines */
+		h.sidesEl = h.sides.length ? E('div', { 'class': 'vt-lines vt-sides' }, [
 			E('div', { 'class': 'vt-lines-label' }, [ _('Other upstream') ])
-		] : [], h.sides.map(function(sd) { return sd.el; }))) : null;
+		].concat(h.sides.map(function(sd) { return sd.el; }))) : null;
 		/* paired access points: their branches and the rows at the ends
 		   need the room (app.css, all under vt-path-mesh: without one the
 		   path is as it was). On an access point the others are its
@@ -442,6 +444,7 @@ var METHODS = {
 		path.insertBefore(h.link, this.el.wires);
 		/* after the main line's rates: on a phone they stay with it */
 		if (h.linesEl) path.insertBefore(h.linesEl, this.el.wires);
+		if (h.sidesEl) path.insertBefore(h.sidesEl, this.el.wires);
 		path.insertBefore(h.ap, this.el.wires);
 		path.insertBefore(h.branches, this.el.wires);
 		/* watched too: its cards change rows without changing size */
