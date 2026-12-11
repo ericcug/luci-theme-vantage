@@ -1779,6 +1779,10 @@ msgstr ""
 msgid "Other access points"
 msgstr ""
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
+msgid "Other upstream"
+msgstr ""
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/grid.js
 msgid "Overlaid"
 msgstr ""
@@ -2366,6 +2370,10 @@ msgstr ""
 #: luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js
 msgctxt "vantage"
 msgid "Top talkers"
+msgstr ""
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
+msgid "Total · %d lines"
 msgstr ""
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js

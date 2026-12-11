@@ -228,7 +228,7 @@ var METHODS = {
 			E('span', { 'class': 'vt-node-body' }, [
 				h.gwTag ? E('span', { 'class': 'vt-node-kicker vt-node-kicker-tag' }, [ h.gwKicker, h.gwTag ]) : h.gwKicker,
 				h.gwTitle, h.gwSub
-			])
+			].concat(extra.length ? [ (h.gwRates = E('span', { 'class': 'vt-node-sub vt-node-rates vt-tn' }, [ (h.gwDn = E('span')), (h.gwUp = E('span')) ])) ] : []))
 		]);
 		h.lines = extra.map(function(x) {
 			/* its rates as two items, so a narrow node wraps them rather than cut them */
@@ -249,7 +249,10 @@ var METHODS = {
 			return sd;
 		});
 		var side = extra.length || h.sides.length;
-		h.linesEl = side ? E('div', { 'class': 'vt-lines' }, h.lines.concat(h.sides).map(function(ln) { return ln.el; })) : null;
+		/* the other lines, then the upstream networks under a label of their own */
+		h.linesEl = side ? E('div', { 'class': 'vt-lines' }, h.lines.map(function(ln) { return ln.el; }).concat(h.sides.length ? [
+			E('div', { 'class': 'vt-lines-label' }, [ _('Other upstream') ])
+		] : [], h.sides.map(function(sd) { return sd.el; }))) : null;
 		/* paired access points: their branches and the rows at the ends
 		   need the room (app.css, all under vt-path-mesh: without one the
 		   path is as it was). On an access point the others are its
@@ -430,6 +433,15 @@ var METHODS = {
 		}
 	},
 
+	/* the link's big rates: the main line's, or every line's total */
+	paintTotal: function(tot) {
+		var h = this.hero;
+		txt(h.dnVal, tot ? fmt.bitsParts(tot.rx).v : fmt.DASH);
+		txt(h.dnUnit, tot ? fmt.bitsParts(tot.rx).u : '');
+		txt(h.upVal, tot ? fmt.bitsParts(tot.tx).v : fmt.DASH);
+		txt(h.upUnit, tot ? fmt.bitsParts(tot.tx).u : '');
+	},
+
 	/* this poll's text, classes and flow state on the nodes in place */
 	updateHero: function() {
 		var self = this, m = this.m, st = this.st, h = this.hero, up = m.uplink, upR = st.uplinkRate, d = m.device;
@@ -451,11 +463,16 @@ var METHODS = {
 		if (own && up.gateway) setTitle(h.gw, _('Gateway %s').format(up.gateway));
 		else if (h.gw.getAttribute('title') != null) h.gw.removeAttribute('title');
 
-		txt(h.dnVal, upR ? fmt.bitsParts(upR.rx).v : fmt.DASH);
-		txt(h.dnUnit, upR ? fmt.bitsParts(upR.rx).u : '');
-		txt(h.upVal, upR ? fmt.bitsParts(upR.tx).v : fmt.DASH);
-		txt(h.upUnit, upR ? fmt.bitsParts(upR.tx).u : '');
-		txt(h.linkMeta, up ? [ up.dev, up.speed ? (up.speed.mbps >= 1000 ? (up.speed.mbps / 1000) + 'G' : up.speed.mbps + 'M') + (up.speed.duplex === 'full' ? ' FD' : up.speed.duplex === 'half' ? ' HD' : '') : null ].filter(Boolean).join(' · ') : _('no uplink'));
+		/* several lines: each card its own rates, the link their total */
+		var tot = upR, nLines = 1 + h.lines.length;
+		if (h.gwRates) {
+			var gp = upR && !(upR.rx === 0 && upR.tx === 0) ? fmt.rateParts(upR.rx, upR.tx) : null;
+			txt(h.gwDn, gp ? '↓ ' + gp.dn : upR ? _('idle') : fmt.DASH);
+			txt(h.gwUp, gp ? '↑ ' + gp.up + (gp.unit ? ' ' + gp.unit : '') : '');
+		}
+		this.paintTotal(tot);
+		if (h.gwRates) txt(h.linkMeta, _('Total · %d lines').format(nLines));
+		else txt(h.linkMeta, up ? [ up.dev, up.speed ? (up.speed.mbps >= 1000 ? (up.speed.mbps / 1000) + 'G' : up.speed.mbps + 'M') + (up.speed.duplex === 'full' ? ' FD' : up.speed.duplex === 'half' ? ' HD' : '') : null ].filter(Boolean).join(' · ') : _('no uplink'));
 		var tun = up && up.tunnel, tunR = tun ? st.devRates[tun.dev] : null;
 		if (h.tunnel.hidden !== !tun) h.tunnel.hidden = !tun;
 		txt(h.tunName, tun ? tun.iface : '');
@@ -491,7 +508,10 @@ var METHODS = {
 			txt(ln.up, p ? '↑ ' + p.up + (p.unit ? ' ' + p.unit : '') : '');
 			ln.active = !!(r && r.rx + r.tx > 50e3);
 			ln.rate = r ? r.rx + r.tx : 0;
+			if (h.gwRates && r) { tot = tot ? { rx: tot.rx + r.rx, tx: tot.tx + r.tx } : { rx: r.rx, tx: r.tx }; }
 		});
+		/* the link: every line's together, from the rates read above */
+		if (h.gwRates) this.paintTotal(tot);
 
 		/* upstream networks: received is the download (model.flowRates) */
 		var ROLE_NAME = { iptv: _('IPTV'), tailscale: _('Tailscale'), proxy: _('TUN proxy'), tunnel: _('Tunnel') };

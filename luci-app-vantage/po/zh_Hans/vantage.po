@@ -1768,6 +1768,10 @@ msgstr "基本设置中的选项 %s 的值被 firewall4 拒绝，因此不会加
 msgid "Other access points"
 msgstr "其他接入点"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
+msgid "Other upstream"
+msgstr "其他上游"
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/grid.js
 msgid "Overlaid"
 msgstr "叠加"
@@ -2355,6 +2359,10 @@ msgstr "设备过多，无法列出"
 msgctxt "vantage"
 msgid "Top talkers"
 msgstr "流量大户"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
+msgid "Total · %d lines"
+msgstr "合计 · %d 条线路"
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Traffic"

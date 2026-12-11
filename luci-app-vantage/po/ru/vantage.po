@@ -1810,6 +1810,10 @@ msgstr "Параметр %s в основных настройках имеет 
 msgid "Other access points"
 msgstr "Другие точки доступа"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
+msgid "Other upstream"
+msgstr ""
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/grid.js
 msgid "Overlaid"
 msgstr "Наложение"
@@ -2399,6 +2403,10 @@ msgstr "Слишком много устройств для списка"
 msgctxt "vantage"
 msgid "Top talkers"
 msgstr "Самые активные"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
+msgid "Total · %d lines"
+msgstr ""
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Traffic"

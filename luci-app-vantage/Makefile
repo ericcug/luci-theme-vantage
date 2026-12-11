@@ -26,10 +26,8 @@ LUCI_DESCRIPTION:=Live network dashboard (landing page under admin/dashboard): d
 # imports the uci, ubus and fs ucode modules; luci-base pulls all four in
 # already, they are listed because the plugin needs them. It also imports
 # rtnl (the bridges' hosts, the neighbours on a network without a bridge,
-# the default routes) and nl80211: it reads the
-# radios' channel survey (the noise floor) through nl80211 itself, because
-# rpcd's iwinfo survey crashes rpcd on drivers other than nl80211's (#124).
-# Wi-Fi images already have both, as wifi-scripts needs them.
+# the default routes). This build reads no nl80211 (no channel survey or
+# Qualcomm station counters): it runs on images without ucode-mod-nl80211.
 # Optional at runtime, degrade when absent: rpcd-mod-rrdns (reverse DNS
 # names), umdns (mDNS names), hostapd ubus objects (WPS names, client
 # capabilities), ethtool (a DSA switch's own port counters, #156: the

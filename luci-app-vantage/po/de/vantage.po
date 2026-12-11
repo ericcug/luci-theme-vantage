@@ -1788,6 +1788,10 @@ msgstr "Die Option %s in den allgemeinen Einstellungen hat einen Wert, den firew
 msgid "Other access points"
 msgstr "Weitere Zugangspunkte"
 
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
+msgid "Other upstream"
+msgstr ""
+
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/grid.js
 msgid "Overlaid"
 msgstr "Überlagert"
@@ -2376,6 +2380,10 @@ msgstr "Zu viele Geräte für die Anzeige"
 msgctxt "vantage"
 msgid "Top talkers"
 msgstr "Aktivste Geräte"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
+msgid "Total · %d lines"
+msgstr ""
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Traffic"
