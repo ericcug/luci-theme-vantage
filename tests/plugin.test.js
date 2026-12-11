@@ -1430,7 +1430,7 @@ function pluginImports() {
 
 test('ucode plugin: imports uci, ubus and fs after every other module (#134)', () => {
 	const mods = pluginImports().map(i => i.module);
-	assert.ok(mods.includes('rtnl') && mods.includes('nl80211'), mods.join(', '));
+	assert.ok(mods.includes('rtnl') && !mods.includes('nl80211'), mods.join(', '));
 	const first = mods.findIndex(m => LUCI_SHARED.includes(m));
 	assert.deepEqual(mods.slice(first).filter(m => !LUCI_SHARED.includes(m)), [], 'imported after uci, ubus or fs: ' + mods.join(', '));
 });

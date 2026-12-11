@@ -587,7 +587,6 @@ function checkPluginSource(src) {
 	   (`let s = system`, `global[...]`, `call(...)`) */
 	assert.deepEqual([ ...src.matchAll(/^.*\bimport\b.*$/gm) ].map(m => m[0]), [
 		'import * as rtnl from \'rtnl\';',
-		'import * as nl80211 from \'nl80211\';',
 		'import { cursor } from \'uci\';',
 		'import { connect } from \'ubus\';',
 		'import { access, lsdir, readfile } from \'fs\';'
@@ -719,24 +718,9 @@ function checkPluginSource(src) {
 	for (const m of rest.matchAll(/\brtnl\b(?:\.const\.(\w+))?/g))
 		assert.ok(CONSTS.includes(m[1]), `"${m[0]}": "rtnl" may appear only as rtnl.const.${CONSTS.join(', ')}${REWORD}`);
 
-	/* nl80211: three requests, each a GET (never a SET, NEW, DEL or
-	   TRIGGER: a DEL_STATION would disconnect the station): two
-	   read-only dumps, the list of the wireless interfaces, asked
-	   without a message (#164: which of them hostapd made for a
-	   network's VLANs), and the channel survey of the one interface
-	   asked about; and the counters of one station of that interface,
-	   without a dump; nothing else */
-	const ifaces = 'let res = nl80211.request(nl80211.const.NL80211_CMD_GET_INTERFACE, nl80211.const.NLM_F_DUMP);';
-	const survey = 'let res = nl80211.request(nl80211.const.NL80211_CMD_GET_SURVEY, nl80211.const.NLM_F_DUMP, { dev });';
-	const station = 'let res = nl80211.request(nl80211.const.NL80211_CMD_GET_STATION, 0, { dev, mac });';
-	assert.deepEqual([ ...src.matchAll(/^.*\bnl80211\b.*$/gm) ].map(m => m[0].trim()), [ 'import * as nl80211 from \'nl80211\';', ifaces, survey, station ],
-		`"nl80211" may appear only on its import, the interface dump, the survey dump and the station request${REWORD}`);
-	/* the station asked about: the MAC norm_mac() made of one in the
-	   list, on the interface checked; neither is given another value */
-	const sta = /^function stations\(dev, macs\) \{\n[\s\S]*?\n\}$/m.exec(src);
-	assert.ok(sta && sta[0].includes(station), 'stations() makes the station request');
-	assert.deepEqual([ ...sta[0].matchAll(/^.*\b(mac|dev)\s*=(?!=).*$/gm) ].map(m => m[0].trim()), [ 'let mac = norm_mac(m);' ],
-		`in stations(), "mac" is only norm_mac's answer and "dev" is never assigned${REWORD}`);
+	/* nl80211: none in this build (no ucode-mod-nl80211 needed): the
+	   wireless methods answer without the kernel's wireless reads */
+	assert.doesNotMatch(src, /\bnl80211\b/, `"nl80211" may not appear in the plugin${REWORD}`);
 }
 
 test('the plugin source rules catch writes, other configs and calls, and names passed on', () => {
@@ -799,17 +783,7 @@ test('the plugin source rules catch writes, other configs and calls, and names p
 		'probe changed': plugin.replace("const PROBE4 = '198.51.100.1';", "const PROBE4 = '203.0.113.7';"),
 		'rtnl by reference': add('let nl = rtnl;'),
 		'other rtnl member': add('let e = rtnl.error();'),
-		'nl80211 write': plugin.replace('nl80211.const.NL80211_CMD_GET_SURVEY, nl80211.const.NLM_F_DUMP', 'nl80211.const.NL80211_CMD_SET_INTERFACE, 0'),
-		'second nl80211 request': add('nl80211.request(nl80211.const.NL80211_CMD_TRIGGER_SCAN, 0, { dev: \'phy0-ap0\' });'),
-		'survey of another interface': plugin.replace('nl80211.const.NLM_F_DUMP, { dev });', 'nl80211.const.NLM_F_DUMP, { dev: \'phy0-ap0\' });'),
-		'nl80211 by reference': add('let n = nl80211;'),
-		'interface dump made a write': plugin.replace('nl80211.const.NL80211_CMD_GET_INTERFACE, nl80211.const.NLM_F_DUMP);', 'nl80211.const.NL80211_CMD_DEL_INTERFACE, 0);'),
-		'station deleted': plugin.replace('nl80211.const.NL80211_CMD_GET_STATION, 0,', 'nl80211.const.NL80211_CMD_DEL_STATION, 0,'),
-		'station dump': plugin.replace('nl80211.const.NL80211_CMD_GET_STATION, 0, { dev, mac });', 'nl80211.const.NL80211_CMD_GET_STATION, nl80211.const.NLM_F_DUMP, { dev });'),
-		'station of another interface': plugin.replace('nl80211.const.NL80211_CMD_GET_STATION, 0, { dev, mac });', 'nl80211.const.NL80211_CMD_GET_STATION, 0, { dev: \'phy0-ap0\', mac });'),
-		'station MAC not normalised': plugin.replace('let mac = norm_mac(m);', 'let mac = m;'),
-		'station on another interface': plugin.replace('\t\tasked[mac] = true;\n', '\t\tasked[mac] = true;\n\t\tdev = \'phy0-ap0\';\n'),
-		'interface dump with a message': plugin.replace('nl80211.const.NL80211_CMD_GET_INTERFACE, nl80211.const.NLM_F_DUMP);', 'nl80211.const.NL80211_CMD_GET_INTERFACE, nl80211.const.NLM_F_DUMP, { dev: \'phy0-ap0\' });'),
+		'nl80211 imported': plugin.replace('import * as rtnl from \'rtnl\';', 'import * as rtnl from \'rtnl\';\nimport * as nl80211 from \'nl80211\';'),
 		'access elsewhere': add('let seen = access(\'/etc/shadow\');'),
 		'access by reference': add('let a = access;')
 	};
