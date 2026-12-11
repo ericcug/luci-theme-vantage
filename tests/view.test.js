@@ -1415,6 +1415,23 @@ test('no Wi-Fi: the path has the Wired branch too, even beside a network called 
 	assert.notEqual(self.heroKey(), key);
 });
 
+test('one bridged LAN: its wired ports hang from it; two LANs, or hosts of another network, keep the Wired branch', () => {
+	const self = Object.create(view);
+	const host = (mac, port, network) => ({ mac: '00:00:5e:00:53:' + mac, port, network, gateway: false });
+	const wan = LINE('wan', 'eth1', 10);
+	self.m = { wired: true, networks: [ { name: 'lan', dev: 'br-lan', up: true, role: 'lan' } ], routedDevs: [],
+		wiredHosts: [ host('01', 'eth3', 'lan') ], uplink: wan, uplinks: [ wan ] };
+	assert.equal(self.soleNet([ 'eth3' ]).name, 'lan');
+	assert.equal(self.soleNet([]), null, 'no ports: nothing to hang');
+	self.m.wiredHosts = [ host('01', 'eth3', 'lan'), host('02', 'eth3', 'guest') ];
+	assert.equal(self.soleNet([ 'eth3' ]), null, 'a host of another network');
+	self.m.wiredHosts = [ host('01', 'eth3', 'lan') ];
+	self.m.networks.push({ name: 'guest', dev: 'br-guest', up: true, role: 'lan' });
+	assert.equal(self.soleNet([ 'eth3' ]), null, 'two LANs');
+	self.m.networks[1].role = 'iptv';
+	assert.equal(self.soleNet([ 'eth3' ]).name, 'lan', 'an upstream network is no second LAN');
+});
+
 test('a named port (config port) shows its name in the path, its device in the tooltip; named as an access point, it looks like a paired one', t => {
 	const self = Object.create(view);
 	const host = (mac, port) => ({ mac: '00:00:5e:00:53:' + mac, name: mac, nameSource: 'mac', port, shared: false, speed: null, gateway: false });
@@ -1441,7 +1458,9 @@ test('a named port (config port) shows its name in the path, its device in the t
 		global.E = (...args) => Object.assign(bare(...args), { getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }, setAttribute(k, v) { this.attrs[k] = v; } });
 		self.buildHeroNodes(key);
 		self.updateHero();
-		const [ ap, sw ] = self.hero.radios.filter(b => b.id === ':wired')[0].ssids;
+		/* one LAN on the path: its ports hang from it, no Wired branch beside it */
+		assert.deepEqual(self.hero.radios.map(b => b.id), [ 'wired' ]);
+		const [ ap, sw ] = self.hero.radios.filter(b => b.ssids.some(sn => sn.port))[0].ssids;
 		assert.deepEqual([ ap.name.textContent, sw.name.textContent ], [ 'Upstairs access point', 'Desk switch · 03' ], 'the name in place of the device');
 		assert.deepEqual([ ap.count.textContent, sw.count.textContent ], [ 'lan5 · 2 devices', '—' ],
 			'the port leads the data line of a named one its hosts share; one host keeps its link speed there (its port in the tooltip)');
@@ -1454,7 +1473,7 @@ test('a named port (config port) shows its name in the path, its device in the t
 		   from the poll that hears it there */
 		self.m.apHosts = { '00:00:5e:00:53:01': { name: 'ap-up', port: 'lan5' } };
 		self.updateHero();
-		const [ ap2, sw2 ] = self.hero.radios.filter(b => b.id === ':wired')[0].ssids;
+		const [ ap2, sw2 ] = self.hero.radios.filter(b => b.ssids.some(sn => sn.port))[0].ssids;
 		assert.equal(ap2.el.getAttribute('class'), 'vt-node vt-node-ssid', 'no second accent for one device');
 		assert.equal(ap2.el.children.filter(c => c.attrs && c.attrs.class === 'vt-node-ico').length, 1, 'its icon stays');
 		assert.equal(sw2.el.getAttribute('class'), 'vt-node vt-node-ssid');

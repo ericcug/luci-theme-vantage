@@ -71,6 +71,7 @@ var METHODS = {
 		var tail = (this.pathForm === 'compact' ? '\ncompact' : '') + '\nwired=' + this.wiredPorts().join(',') + '\nlines=' + this.extraLines().map(function(x) { return x.iface; }).join(',') + (this.sideNets().length ? '\nsides=' + this.sideNets().map(function(n) { return n.role + ':' + n.name; }).join(',') : '') + (aps ? '\naps=' + aps + (sib ? '\nsib' : '') : '') + this.portIconKey();
 		/* a network that leads to its own port (ownPorts) is another tree */
 		var own = m.wired ? this.ownPorts() : null;
+		if (m.wired && this.soleNet(this.wiredPorts().filter(function(p) { return !own || Object.keys(own).every(function(k) { return own[k] !== p; }); }))) tail += '\nsole';
 		if (m.wired) return 'w\n' + this.pathNets().map(function(n) { return n.name + (own[n.name] ? '>' + own[n.name] : ''); }).join('\n') + tail;
 		return 'r\n' + m.radios.map(function(r) {
 			return r.id + '=' + m.ssids.filter(function(s) { return s.radio === r.id; }).map(function(s) { return s.id; }).join(',');
@@ -186,6 +187,20 @@ var METHODS = {
 			if (n.dev && routed.indexOf(n.dev) >= 0 && ports.indexOf(n.dev) >= 0) out[n.name] = n.dev;
 		});
 		return out;
+	},
+
+	/* The one network the Wired branch would repeat: a device without
+	   Wi-Fi with a single LAN on the path, a bridge (not a port of its
+	   own, ownPorts), and every host on `ports` in that network (or in
+	   none known). Its ports then hang from its node. -> network or null */
+	soleNet: function(ports) {
+		var m = this.m, nets = m.wired ? this.pathNets() : [];
+		if (nets.length !== 1 || !ports.length || this.ownPorts()[nets[0].name]) return null;
+		var n = nets[0];
+		var mixed = (m.wiredHosts || []).some(function(c) {
+			return ports.indexOf(c.port) >= 0 && c.network != null && c.network !== n.name;
+		});
+		return mixed ? null : n;
 	},
 
 	/* the port is one a line to the internet leaves through */
@@ -348,7 +363,13 @@ var METHODS = {
 		   networks, a node per port but those a network leads to; its id
 		   is no interface's name */
 		var ports = this.wiredPorts().filter(function(p) { return owned.indexOf(p) < 0; });
-		if (ports.length) {
+		var sole = this.soleNet(ports), soleB = sole ? h.radios.filter(function(b) { return b.id === sole.name; })[0] : null;
+		if (soleB) {
+			/* one LAN: its ports under it, no Wired branch beside it */
+			ports.forEach(function(p) { soleB.ssids.push(portNode(p)); });
+			soleB.wrap = E('div', { 'class': 'vt-branch' }, [ soleB.el, E('div', { 'class': 'vt-branch-ssids' }, soleB.ssids.map(function(sn) { return sn.el; })) ]);
+		}
+		else if (ports.length) {
 			var wb = { id: ':wired', wired: true, ssids: [], title: span('vt-node-sub vt-tn'), sub: span('vt-node-sub vt-tn') };
 			wb.el = E('button', { 'type': 'button', 'class': 'vt-node vt-node-radio', 'click': function() { self.showWired(null); } }, [
 				E('span', { 'class': 'vt-node-body' }, [ E('span', { 'class': 'vt-node-title' }, [ _('Wired') ]), wb.title, wb.sub ]),
