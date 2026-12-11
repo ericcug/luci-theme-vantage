@@ -889,8 +889,10 @@ var METHODS = {
 		if (!h) return out;
 		h.radios.forEach(function(b) { if (b.ap) { peer[b.apId] = b.el; at[b.apId] = n++; } });
 		out.push({ key: 'gw', from: h.gw, to: h.ap, active: h.upActive, speed: wires.speed(h.upRate), main: true, tunnel: !!(this.m && this.m.uplink && this.m.uplink.tunnel) });
-		h.lines.forEach(function(ln, k) { out.push({ key: 'l:' + ln.id, from: ln.el, to: h.ap, active: ln.active, speed: wires.speed(ln.rate), line: k }); });
-		(Array.isArray(h.sides) ? h.sides : []).forEach(function(sd, k) { out.push({ key: 'x:' + sd.id, from: sd.el, to: h.ap, active: sd.active, speed: wires.speed(sd.rate), line: h.lines.length + k, side: sd.role }); });
+		/* this device sits in the middle of the lines: every line and upstream
+		   network curves into it as the main one does */
+		h.lines.forEach(function(ln) { out.push({ key: 'l:' + ln.id, from: ln.el, to: h.ap, active: ln.active, speed: wires.speed(ln.rate) }); });
+		(Array.isArray(h.sides) ? h.sides : []).forEach(function(sd) { out.push({ key: 'x:' + sd.id, from: sd.el, to: h.ap, active: sd.active, speed: wires.speed(sd.rate), side: sd.role }); });
 		h.radios.forEach(function(b) {
 			/* one plugged into another paired one: from that one, down its
 			   left side as its own SSIDs' wires go when stacked. On an

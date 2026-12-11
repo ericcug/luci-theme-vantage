@@ -943,7 +943,8 @@ html[data-darkmode="true"] .vt-app {
    take what a tall branch column leaves, so the lines stay together. */
 .vt-app .vt-path-lines { grid-template-rows: 1fr auto auto 1fr; }
 .vt-app .vt-path-lines > .vt-node-gw { grid-area: 2 / 1; }
-.vt-app .vt-path-lines > .vt-link-label { grid-area: 2 / 2; }
+/* the total between the lines, where their wires meet, beside this device */
+.vt-app .vt-path-lines > .vt-link-label { grid-area: 2 / 2 / 4 / 3; align-self: center; }
 /* this device in the middle of every line, not beside the main one only */
 .vt-app .vt-path-lines > .vt-node-ap { grid-area: 2 / 3 / 4 / 4; align-self: center; }
 .vt-app .vt-path-lines > .vt-branches { grid-area: 1 / 4 / -1 / 5; }

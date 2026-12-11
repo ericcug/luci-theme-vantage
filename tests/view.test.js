@@ -1303,9 +1303,9 @@ test('other lines: each node shows its name, its own address and live rates, wir
 	assert.deepEqual([ l.title.textContent, l.el.attrs.title, l.dn.textContent, l.up.textContent ], [ 'wwan0', 'lte · wwan0', 'idle', '' ], 'no address and no gateway: the device; nothing moving: idle');
 	assert.equal(l.el.attrs['class'], 'vt-node vt-node-gw vt-node-line vt-node-off', 'no carrier');
 	assert.deepEqual([ b.active, l.active ], [ true, false ]);
-	/* one wire per line into the device, numbered for nesting */
-	assert.deepEqual(self.wireList().filter(w => w.line != null).map(w => [ w.key, w.from === h.lines[w.line].el, w.to === h.ap, w.speed ]),
-		[ [ 'l:wanb', true, true, 2 ], [ 'l:lte', true, true, 1 ], [ 'l:gone', true, true, 1 ] ]);
+	/* one wire per line into the device, each a curve as the main one's (no line number) */
+	assert.deepEqual(self.wireList().filter(w => /^l:/.test(w.key)).map((w, k) => [ w.key, w.from === h.lines[k].el, w.to === h.ap, w.speed, w.line ]),
+		[ [ 'l:wanb', true, true, 2, undefined ], [ 'l:lte', true, true, 1, undefined ], [ 'l:gone', true, true, 1, undefined ] ]);
 	/* a line with an address and no gateway (a point-to-point modem): its address, and no gateway in the tooltip */
 	self.m.uplinks = [ wan, wanb, Object.assign({}, lte, { ipv4: [ '203.0.113.32/30' ] }) ];
 	self.updateHero();
